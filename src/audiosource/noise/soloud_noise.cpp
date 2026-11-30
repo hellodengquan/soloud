@@ -30,28 +30,123 @@ freely, subject to the following restrictions:
 
 namespace SoLoud
 {
+	NoiseState::NoiseState()
+	{
+		// Match the default timbre of a Noise source: white noise.
+		mOctaveScale[0] = 1.0f;
+		for (int i = 1; i < 10; i++)
+			mOctaveScale[i] = 0.0f;
+		setSeed(0xfade);
+	}
+
+	void NoiseState::setSeed(unsigned int aSeed)
+	{
+		mSeed = aSeed;
+		mPrg.srand((int)aSeed);
+		// Restart the band update cycles from the same phase a fresh
+		// instance starts with.
+		for (int i = 0; i < 10; i++)
+		{
+			mBandStep[i] = 1 << i;
+			mBandValue[i] = 0;
+		}
+	}
+
+	void NoiseState::setOctaveScale(float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9)
+	{
+		mOctaveScale[0] = aOct0;
+		mOctaveScale[1] = aOct1;
+		mOctaveScale[2] = aOct2;
+		mOctaveScale[3] = aOct3;
+		mOctaveScale[4] = aOct4;
+		mOctaveScale[5] = aOct5;
+		mOctaveScale[6] = aOct6;
+		mOctaveScale[7] = aOct7;
+		mOctaveScale[8] = aOct8;
+		mOctaveScale[9] = aOct9;
+	}
 
 	NoiseInstance::NoiseInstance(Noise *aParent)
 	{
 		for (int i = 0; i < 10; i++)
 			mOctaveScale[i] = aParent->mOctaveScale[i];
-		mPrg.srand(0xfade);
+		mSeed = aParent->mSeed;
+		mPrg.srand((int)mSeed);
+		for (int i = 0; i < 10; i++)
+		{
+			mOctaveStep[i] = 1 << i;
+			mOctaveValue[i] = 0;
+		}
+		mStateful = false;
+	}
+
+	NoiseInstance::NoiseInstance(Noise * /*aParent*/, const NoiseState &aState)
+	{
+		// A continuation instance keeps the band update cycles running
+		// across getAudio() calls instead of restarting them per call.
+		mStateful = false;
+		setState(aState);
 	}
 
 	NoiseInstance::~NoiseInstance()
 	{
-	    
+
+	}
+
+	void NoiseInstance::setState(const NoiseState &aState)
+	{
+		mSeed = aState.mSeed;
+		mPrg = aState.mPrg;
+		for (int i = 0; i < 10; i++)
+		{
+			mOctaveScale[i] = aState.mOctaveScale[i];
+			mOctaveStep[i] = aState.mBandStep[i];
+			mOctaveValue[i] = aState.mBandValue[i];
+		}
+		mStateful = true;
+	}
+
+	void NoiseInstance::getState(NoiseState &aState)
+	{
+		aState.mSeed = mSeed;
+		aState.mPrg = mPrg;
+		for (int i = 0; i < 10; i++)
+		{
+			aState.mOctaveScale[i] = mOctaveScale[i];
+			aState.mBandStep[i] = mOctaveStep[i];
+			aState.mBandValue[i] = mOctaveValue[i];
+		}
+	}
+
+	void NoiseInstance::setOctaveScale(float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9)
+	{
+		// Only the weights change; the random sequence and band update
+		// cycles are left untouched.
+		mOctaveScale[0] = aOct0;
+		mOctaveScale[1] = aOct1;
+		mOctaveScale[2] = aOct2;
+		mOctaveScale[3] = aOct3;
+		mOctaveScale[4] = aOct4;
+		mOctaveScale[5] = aOct5;
+		mOctaveScale[6] = aOct6;
+		mOctaveScale[7] = aOct7;
+		mOctaveScale[8] = aOct8;
+		mOctaveScale[9] = aOct9;
 	}
 
 	unsigned int NoiseInstance::getAudio(float* aBuffer, unsigned int aSamplesToRead, unsigned int /*aBufferSize*/)
 	{
-		int octavestep[10];
-		float octavevalue[10];
 		float totalscale = 0;
 		for (int j = 0; j < 10; j++)
-		{		
-			octavevalue[j] = 0;
-			octavestep[j] = 1 << j;
+		{
+			if (!mStateful)
+			{
+				// Original behavior: each block restarts the band update
+				// cycles. This keeps calls that do not use continuation
+				// sounding exactly like before.
+				mOctaveValue[j] = 0;
+				mOctaveStep[j] = 1 << j;
+			}
 			totalscale += mOctaveScale[j];
 		}
 
@@ -60,13 +155,13 @@ namespace SoLoud
 			aBuffer[i] = mPrg.rand_float() - 0.5f;
 			for (int j = 0; j < 10; j++)
 			{
-				octavestep[j]++;
-				if (octavestep[j] > (1 << (j + 1)))
+				mOctaveStep[j]++;
+				if (mOctaveStep[j] > (1 << (j + 1)))
 				{
-					octavestep[j] = 0;
-					octavevalue[j] = mPrg.rand_float() - 0.5f;
+					mOctaveStep[j] = 0;
+					mOctaveValue[j] = mPrg.rand_float() - 0.5f;
 				}
-				aBuffer[i] += octavevalue[j] * mOctaveScale[j];
+				aBuffer[i] += mOctaveValue[j] * mOctaveScale[j];
 			}
 			aBuffer[i] *= 1.0f/totalscale;
 		}
@@ -113,9 +208,27 @@ namespace SoLoud
 		}
 	}
 
+	void Noise::setSeed(unsigned int aSeed)
+	{
+		mSeed = aSeed;
+	}
+
+	void Noise::setState(const NoiseState &aState)
+	{
+		mState = aState;
+		mStateSet = true;
+	}
+
+	void Noise::clearState()
+	{
+		mStateSet = false;
+	}
+
 	Noise::Noise()
 	{
 		mBaseSamplerate = 44100;
+		mSeed = 0xfade;
+		mStateSet = false;
 		setType(WHITE);
 	}
 
@@ -125,9 +238,70 @@ namespace SoLoud
 	}
 
 
-	AudioSourceInstance * Noise::createInstance() 
+	AudioSourceInstance * Noise::createInstance()
 	{
+		if (mStateSet)
+			return new NoiseInstance(this, mState);
 		return new NoiseInstance(this);
+	}
+
+	AudioSourceInstance * Noise::createInstance(const NoiseState &aState)
+	{
+		return new NoiseInstance(this, aState);
+	}
+
+	result Noise::getState(handle aVoiceHandle, NoiseState &aState)
+	{
+		if (!mSoloud)
+			return INVALID_PARAMETER;
+		result res = INVALID_PARAMETER;
+		mSoloud->lockAudioMutex_internal();
+		int ch = mSoloud->getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch != -1 &&
+			mSoloud->mVoice[ch] &&
+			mSoloud->mVoice[ch]->mAudioSourceID == mAudioSourceID)
+		{
+			((NoiseInstance *)mSoloud->mVoice[ch])->getState(aState);
+			res = SO_NO_ERROR;
+		}
+		mSoloud->unlockAudioMutex_internal();
+		return res;
+	}
+
+	result Noise::setVoiceState(handle aVoiceHandle, const NoiseState &aState)
+	{
+		if (!mSoloud)
+			return INVALID_PARAMETER;
+		result res = INVALID_PARAMETER;
+		mSoloud->lockAudioMutex_internal();
+		int ch = mSoloud->getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch != -1 &&
+			mSoloud->mVoice[ch] &&
+			mSoloud->mVoice[ch]->mAudioSourceID == mAudioSourceID)
+		{
+			((NoiseInstance *)mSoloud->mVoice[ch])->setState(aState);
+			res = SO_NO_ERROR;
+		}
+		mSoloud->unlockAudioMutex_internal();
+		return res;
+	}
+
+	result Noise::setVoiceOctaveScale(handle aVoiceHandle, float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9)
+	{
+		if (!mSoloud)
+			return INVALID_PARAMETER;
+		result res = INVALID_PARAMETER;
+		mSoloud->lockAudioMutex_internal();
+		int ch = mSoloud->getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch != -1 &&
+			mSoloud->mVoice[ch] &&
+			mSoloud->mVoice[ch]->mAudioSourceID == mAudioSourceID)
+		{
+			((NoiseInstance *)mSoloud->mVoice[ch])->setOctaveScale(aOct0, aOct1, aOct2, aOct3, aOct4, aOct5, aOct6, aOct7, aOct8, aOct9);
+			res = SO_NO_ERROR;
+		}
+		mSoloud->unlockAudioMutex_internal();
+		return res;
 	}
 
 };

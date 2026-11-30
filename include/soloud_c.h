@@ -148,6 +148,7 @@ typedef void * FlangerFilter;
 typedef void * FreeverbFilter;
 typedef void * LofiFilter;
 typedef void * Monotone;
+typedef void * NoiseState;
 typedef void * Noise;
 typedef void * Openmpt;
 typedef void * Queue;
@@ -463,12 +464,26 @@ void Monotone_setFilter(Monotone * aMonotone, unsigned int aFilterId, Filter * a
 void Monotone_stop(Monotone * aMonotone);
 
 /*
+ * NoiseState
+ */
+void NoiseState_destroy(NoiseState * aNoiseState);
+NoiseState * NoiseState_create();
+void NoiseState_setSeed(NoiseState * aNoiseState, unsigned int aSeed);
+void NoiseState_setOctaveScale(NoiseState * aNoiseState, float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9);
+
+/*
  * Noise
  */
 void Noise_destroy(Noise * aNoise);
 Noise * Noise_create();
 void Noise_setOctaveScale(Noise * aNoise, float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9);
 void Noise_setType(Noise * aNoise, int aType);
+void Noise_setSeed(Noise * aNoise, unsigned int aSeed);
+void Noise_setState(Noise * aNoise, const NoiseState * aState);
+void Noise_clearState(Noise * aNoise);
+int Noise_getState(Noise * aNoise, unsigned int aVoiceHandle, NoiseState * aState);
+int Noise_setVoiceState(Noise * aNoise, unsigned int aVoiceHandle, const NoiseState * aState);
+int Noise_setVoiceOctaveScale(Noise * aNoise, unsigned int aVoiceHandle, float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9);
 void Noise_setVolume(Noise * aNoise, float aVolume);
 void Noise_setLooping(Noise * aNoise, int aLoop);
 void Noise_setAutoStop(Noise * aNoise, int aAutoStop);

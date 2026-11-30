@@ -46,6 +46,7 @@ distribution.
 #include "soloud_flangerfilter.h"
 #include "soloud_lofifilter.h"
 #include "soloud_monotone.h"
+#include "soloud_noise.h"
 #include "soloud_openmpt.h"
 #include "soloud_robotizefilter.h"
 #include "soloud_sfxr.h"
@@ -1489,6 +1490,120 @@ void testMixer()
 // avg 0.474, med 0.479 +- 0.029 (0.465 - 0.494)
 // avg 0.470, med 0.474 +- 0.033 (0.457 - 0.490)
 
+// Noise state save / restore tests
+//
+// Noise.setSeed
+// Noise.setState
+// Noise.getState
+// Noise.clearState
+// Noise.setVoiceOctaveScale
+// NoiseState.setSeed
+// NoiseState.setOctaveScale
+void testNoise()
+{
+	SoLoud::result res;
+	SoLoud::Soloud soloud;
+	SoLoud::Noise noise;
+	res = soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER);
+	CHECK_RES(res);
+
+	SoLoud::NoiseState state;
+	state.setSeed(0x1234);
+	state.setOctaveScale(1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+	noise.setType(SoLoud::Noise::PINK);
+
+	// A fresh instance created from the same state and seed is reproducible.
+	SoLoud::AudioSourceInstance *a = noise.createInstance(state);
+	SoLoud::AudioSourceInstance *b = noise.createInstance(state);
+	float ref[1024];
+	float scratch[1024];
+	a->getAudio(ref, 1024, 1024);
+	b->getAudio(scratch, 1024, 1024);
+	CHECK_BUF_NONZERO(ref, 1024);
+	CHECK_BUF_SAME(ref, scratch, 1024);
+
+	// Capturing in the middle of a band update cycle and restoring must
+	// continue sample by sample, also when the block size changes.
+	SoLoud::AudioSourceInstance *cont = noise.createInstance(state);
+	float expected[2048];
+	cont->getAudio(expected, 2048, 2048);
+
+	SoLoud::AudioSourceInstance *first = noise.createInstance(state);
+	float pre[37];
+	first->getAudio(pre, 37, 37);
+	CHECK_BUF_SAME(pre, expected, 37);
+
+	SoLoud::NoiseState saved;
+	((SoLoud::NoiseInstance *)first)->getState(saved);
+
+	SoLoud::AudioSourceInstance *second = noise.createInstance(saved);
+	float post[2048];
+	unsigned int ofs = 0;
+	unsigned int blocks[] = { 1, 2, 3, 5, 7, 11, 13, 17 };
+	unsigned int bidx = 0;
+	while (ofs < 2011)
+	{
+		unsigned int n = blocks[bidx++ % 8];
+		if (ofs + n > 2011) n = 2011 - ofs;
+		second->getAudio(post + ofs, n, n);
+		ofs += n;
+	}
+	CHECK_BUF_SAME(post, expected + 37, 2011);
+
+	// Changing the weights of a restored instance must not advance its random
+	// sequence, and must not affect other instances restored from the same state.
+	SoLoud::NoiseInstance *tweak = (SoLoud::NoiseInstance *)noise.createInstance(saved);
+	SoLoud::AudioSourceInstance *other = noise.createInstance(saved);
+	float otherRef[256];
+	other->getAudio(otherRef, 256, 256);
+
+	SoLoud::AudioSourceInstance *other2 = noise.createInstance(saved);
+	for (int i = 0; i < 32; i++)
+		tweak->setOctaveScale(1, 1, (i & 1) + 1, 1, 1, 1, 1, 1, 1, 1);
+	tweak->setOctaveScale(1, 1, 1, 1, 1, 1, 1, 1, 1, 1);
+	float tweaked[256];
+	tweak->getAudio(tweaked, 256, 256);
+	CHECK_BUF_SAME(tweaked, otherRef, 256);
+
+	float other2out[256];
+	other2->getAudio(other2out, 256, 256);
+	CHECK_BUF_SAME(other2out, otherRef, 256);
+
+	delete a;
+	delete b;
+	delete cont;
+	delete first;
+	delete second;
+	delete tweak;
+	delete other;
+	delete other2;
+
+	// Source-wide state via the Soloud play path, and per-voice state capture.
+	noise.setState(state);
+	int h = soloud.play(noise);
+	float played[512];
+	soloud.mix(played, 512);
+	SoLoud::NoiseState captured;
+	CHECK_RES(noise.getState(h, captured));
+	CHECK_RES(noise.setVoiceState(h, captured));
+	CHECK_RES(noise.setVoiceOctaveScale(h, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1));
+	soloud.stopAll();
+	// Invalid handle must be reported as an error.
+	CHECK(noise.getState(h, captured) == SoLoud::INVALID_PARAMETER);
+
+	// Without continuation the source keeps the original timbre and default seed.
+	noise.clearState();
+	noise.setSeed(0x1234);
+	int h2 = soloud.play(noise);
+	CHECK(soloud.isValidVoiceHandle(h2));
+	float legacy[512];
+	soloud.mix(legacy, 512);
+	CHECK_BUF_NONZERO(legacy, 1024);
+	soloud.stopAll();
+
+	soloud.deinit();
+}
+
 void testSpeedThings()
 {
 	float scratch[2048];
@@ -1557,6 +1672,7 @@ int main(int parc, char ** pars)
 	testFilters();
 	testCore();
 	testSpeech();
+	testNoise();
 	testSpeedThings();
 //	testMixer();
 	printf("\n%d tests, %d error(s) ", tests, errorcount);

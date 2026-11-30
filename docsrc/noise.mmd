@@ -32,6 +32,53 @@ every sample, the second for every second sample, the third for every 4 samples,
 
 The weight values do not need to sum up to 1; the total will be used as a divisor. As such, the total must not be zero.
 
+### Noise.setSeed()
+
+
+Each instance starts from a pseudo-random seed. By default the seed is 0xfade. You can set a different seed before playing; instances created from the same source with the same seed produce the same noise.
+
+    gNoise.setSeed(0x1234);
+
+### NoiseState.setSeed(), NoiseState.setOctaveScale()
+
+
+NoiseState is a plain data object that holds one snapshot of the noise synthesis state. Start a fresh state with the desired seed and octave weights, then hand it to a Noise source:
+
+    SoLoud::NoiseState state;
+    state.setSeed(0x1234);
+    state.setOctaveScale(1,1,1,1,1,1,1,1,1,1);
+
+setSeed() sets the random seed and restarts the octave band update cycles, without touching the weights. setOctaveScale() sets the weights without advancing the random sequence.
+
+### NoiseState, Noise.setState(), Noise.getState(), Noise.clearState()
+
+
+For offline use, such as a music generator that saves and later continues a background noise bed, you can capture the synthesis state of a noise instance and resume from it later.
+
+The noise generator combines a pseudo-random sequence with ten octave bands, each of which keeps the same random value for 1, 2, 4, 8, ... samples. To continue exactly from the middle of a band update cycle, the state stores the random generator position, the per-band update counters and the values the bands currently hold, not just the seed. The stored state also includes the octave band weights.
+
+    SoLoud::NoiseState state;
+    state.setSeed(0x1234);                        // Initial seed for a fresh state
+    state.setOctaveScale(1,1,1,1,1,1,1,1,1,1);    // Band weights, as with setOctaveScale
+
+    // Continue all instances created from this source from the given state.
+    gNoise.setState(state);
+
+    SoLoud::NoiseState saved;
+    gNoise.getState(gNoisehandle, saved);         // Capture from a live voice
+    // ... store saved somewhere, and later:
+    gNoise.setState(saved);
+
+    gNoise.clearState();                          // Back to the default behavior
+
+The state is copied into each instance, so two voices restored from the same state are independent: playing one, or changing its octave weights with Noise.setVoiceOctaveScale(), does not advance the random sequence of the other.
+
+A state can also be applied to a live voice with Noise.setVoiceState(), or used to create an instance directly:
+
+    SoLoud::AudioSourceInstance *instance = gNoise.createInstance(state);
+
+When an instance continues from a state, the octave band update cycles run continuously across audio buffers, so the generated PCM does not depend on how the output is split into blocks. Restoring from a state that was captured in the middle of a band update cycle therefore produces the same samples as uninterrupted playback.
+
 ### Noise.setLooping(), Noise.setLoopPoint(), Noise.getLoopPoint()
 
 

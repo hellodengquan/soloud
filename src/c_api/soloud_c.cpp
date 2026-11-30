@@ -1551,6 +1551,28 @@ void Monotone_stop(void * aClassPtr)
 	cl->stop();
 }
 
+void NoiseState_destroy(void * aClassPtr)
+{
+  delete (NoiseState *)aClassPtr;
+}
+
+void * NoiseState_create()
+{
+  return (void *)new NoiseState;
+}
+
+void NoiseState_setSeed(void * aClassPtr, unsigned int aSeed)
+{
+	NoiseState * cl = (NoiseState *)aClassPtr;
+	cl->setSeed(aSeed);
+}
+
+void NoiseState_setOctaveScale(void * aClassPtr, float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9)
+{
+	NoiseState * cl = (NoiseState *)aClassPtr;
+	cl->setOctaveScale(aOct0, aOct1, aOct2, aOct3, aOct4, aOct5, aOct6, aOct7, aOct8, aOct9);
+}
+
 void Noise_destroy(void * aClassPtr)
 {
   delete (Noise *)aClassPtr;
@@ -1571,6 +1593,42 @@ void Noise_setType(void * aClassPtr, int aType)
 {
 	Noise * cl = (Noise *)aClassPtr;
 	cl->setType(aType);
+}
+
+void Noise_setSeed(void * aClassPtr, unsigned int aSeed)
+{
+	Noise * cl = (Noise *)aClassPtr;
+	cl->setSeed(aSeed);
+}
+
+void Noise_setState(void * aClassPtr, const NoiseState * aState)
+{
+	Noise * cl = (Noise *)aClassPtr;
+	cl->setState(*aState);
+}
+
+void Noise_clearState(void * aClassPtr)
+{
+	Noise * cl = (Noise *)aClassPtr;
+	cl->clearState();
+}
+
+int Noise_getState(void * aClassPtr, unsigned int aVoiceHandle, NoiseState * aState)
+{
+	Noise * cl = (Noise *)aClassPtr;
+	return cl->getState(aVoiceHandle, *aState);
+}
+
+int Noise_setVoiceState(void * aClassPtr, unsigned int aVoiceHandle, const NoiseState * aState)
+{
+	Noise * cl = (Noise *)aClassPtr;
+	return cl->setVoiceState(aVoiceHandle, *aState);
+}
+
+int Noise_setVoiceOctaveScale(void * aClassPtr, unsigned int aVoiceHandle, float aOct0, float aOct1, float aOct2, float aOct3, float aOct4, float aOct5, float aOct6, float aOct7, float aOct8, float aOct9)
+{
+	Noise * cl = (Noise *)aClassPtr;
+	return cl->setVoiceOctaveScale(aVoiceHandle, aOct0, aOct1, aOct2, aOct3, aOct4, aOct5, aOct6, aOct7, aOct8, aOct9);
 }
 
 void Noise_setVolume(void * aClassPtr, float aVolume)

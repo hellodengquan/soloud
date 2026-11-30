@@ -251,10 +251,20 @@ EXPORTS
 	Monotone_getLoopPoint
 	Monotone_setFilter
 	Monotone_stop
+	NoiseState_destroy
+	NoiseState_create
+	NoiseState_setSeed
+	NoiseState_setOctaveScale
 	Noise_destroy
 	Noise_create
 	Noise_setOctaveScale
 	Noise_setType
+	Noise_setSeed
+	Noise_setState
+	Noise_clearState
+	Noise_getState
+	Noise_setVoiceState
+	Noise_setVoiceOctaveScale
 	Noise_setVolume
 	Noise_setLooping
 	Noise_setAutoStop
