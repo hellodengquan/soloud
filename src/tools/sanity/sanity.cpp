@@ -37,6 +37,8 @@ distribution.
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
+#include <math.h>
 
 #include "soloud.h"
 #include "soloud_bassboostfilter.h"
@@ -47,6 +49,7 @@ distribution.
 #include "soloud_lofifilter.h"
 #include "soloud_monotone.h"
 #include "soloud_openmpt.h"
+#include "soloud_queue.h"
 #include "soloud_robotizefilter.h"
 #include "soloud_sfxr.h"
 #include "soloud_speech.h"
@@ -100,7 +103,7 @@ long getmsec()
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 
-	return (ts->tv_sec * 1000) + (ts->tv_nsec / 1000000)
+	return (ts.tv_sec * 1000) + (ts.tv_nsec / 1000000);
 }
 #endif
 
@@ -1438,6 +1441,346 @@ void testSpeech()
 	soloud.deinit();
 }
 
+// Build a planar stereo test segment. A sample's value depends only on which
+// source it came from and on its frame index within that source, so any frame
+// that comes out of the engine can be checked in isolation.
+static void makeQueueSegment(float *aData, unsigned int aFrames, float aLeftStart, float aLeftStep, float aRightStart, float aRightStep)
+{
+	unsigned int i;
+	for (i = 0; i < aFrames; i++)
+	{
+		aData[i] = aLeftStart + i * aLeftStep;
+		aData[aFrames + i] = aRightStart + i * aRightStep;
+	}
+}
+
+// The oracle for the seam tests: play the concatenation of the queued segments
+// as a single Wav through a fresh engine, using the same mix chunk schedule.
+// A queue playing A then B must sound exactly like one Wav holding A then B.
+// The point resampler is forced so that every output frame maps 1:1 onto a
+// source frame and the checks can reference exact frame indices.
+static void renderQueueReference(float *aDest, float *aPlanar, unsigned int aFrames, const unsigned int *aChunks, unsigned int aChunkCount)
+{
+	SoLoud::Soloud ref;
+	SoLoud::Wav refWav;
+	ref.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER, 44100, 2048, 2);
+	ref.setMainResampler(SoLoud::Soloud::RESAMPLER_POINT);
+	refWav.loadRawWave(aPlanar, aFrames * 2, 44100, 2, true, false);
+	ref.play(refWav);
+	unsigned int ofs = 0, c;
+	for (c = 0; c < aChunkCount; c++)
+	{
+		memset(aDest + ofs * 2, 0, sizeof(float) * 2 * aChunks[c]);
+		ref.mix(aDest + ofs * 2, aChunks[c]);
+		ofs += aChunks[c];
+	}
+	ref.deinit();
+}
+
+// Queue handoff at the source level: drive QueueInstance::getAudio directly so
+// partial reads, handoffs and exhaustion can be observed without the mixer's
+// read-ahead. The same source is queued twice to make sure the two entries are
+// separate instances sharing one source id, and that neither the first frame of
+// the next entry nor the last frame of the previous entry is lost or left on
+// only one channel.
+//
+// Queue.play
+// Queue.getQueueCount
+// Queue.isCurrentlyPlaying
+// Queue.setParams
+void testQueueHandoff()
+{
+	enum { AF = 700, BF = 300 };
+	static float a[2 * AF], b[2 * BF];
+	makeQueueSegment(a, AF, 0.10f, 0.0010f, -0.30f, -0.0005f);
+	makeQueueSegment(b, BF, 0.60f, -0.0007f, -0.80f, 0.0009f);
+
+	SoLoud::Soloud soloud;
+	SoLoud::Wav wa, wb;
+	CHECK_RES(soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER, 44100, 2048, 2));
+	CHECK_RES(wa.loadRawWave(a, 2 * AF, 44100, 2, true, false));
+	CHECK_RES(wb.loadRawWave(b, 2 * BF, 44100, 2, true, false));
+
+	SoLoud::Queue q;
+	q.setParams(44100, 2);
+	SoLoud::handle h = soloud.play(q);
+	CHECK(h != 0);
+	CHECK(q.getQueueCount() == 0);
+	CHECK(!q.isCurrentlyPlaying(wa));
+	CHECK(q.play(wa) == SoLoud::SO_NO_ERROR);
+	CHECK(q.play(wa) == SoLoud::SO_NO_ERROR);
+	CHECK(q.play(wb) == SoLoud::SO_NO_ERROR);
+	CHECK(q.getQueueCount() == 3);
+	CHECK(q.mReadIndex == 0);
+	CHECK(q.mWriteIndex == 3);
+	// The two entries of wa must be distinct instances with the same source id,
+	// so "currently playing" cannot distinguish them and the handoff between
+	// them has to come from instance state.
+	CHECK(q.mSource[0] != 0 && q.mSource[1] != 0 && q.mSource[2] != 0);
+	CHECK(q.mSource[0] != q.mSource[1]);
+	CHECK(q.mSource[0]->mAudioSourceID == q.mSource[1]->mAudioSourceID);
+	CHECK(q.mSource[1]->mAudioSourceID != q.mSource[2]->mAudioSourceID);
+	CHECK(q.isCurrentlyPlaying(wa));
+	CHECK(!q.isCurrentlyPlaying(wb));
+
+	const unsigned int stride = 1024;
+	float buf[2 * stride];
+	unsigned int n, i;
+
+	// Partial read inside the first entry: nothing is retired and the counters
+	// must not move.
+	memset(buf, 0, sizeof(buf));
+	n = q.mInstance->getAudio(buf, 200, stride);
+	CHECK(n == 200);
+	CHECK(q.getQueueCount() == 3);
+	CHECK(q.mReadIndex == 0);
+	CHECK(q.isCurrentlyPlaying(wa));
+	for (i = 0; i < 200; i++)
+	{
+		CHECK(buf[i] == a[i]);
+		CHECK(buf[stride + i] == a[AF + i]);
+	}
+
+	// Read across the handoff between the two entries of the same source: the
+	// tail of the first instance and the head of the second must both survive.
+	memset(buf, 0, sizeof(buf));
+	n = q.mInstance->getAudio(buf, 600, stride);
+	CHECK(n == 600);
+	CHECK(q.getQueueCount() == 2);
+	CHECK(q.mReadIndex == 1);
+	CHECK(q.isCurrentlyPlaying(wa));
+	for (i = 0; i < 500; i++)
+	{
+		CHECK(buf[i] == a[200 + i]);
+		CHECK(buf[stride + i] == a[AF + 200 + i]);
+	}
+	for (i = 0; i < 100; i++)
+	{
+		CHECK(buf[500 + i] == a[i]);
+		CHECK(buf[stride + 500 + i] == a[AF + i]);
+	}
+
+	// Read exactly to the end of the second entry. It retires, the third entry
+	// becomes current, but its data must not be touched yet.
+	memset(buf, 0, sizeof(buf));
+	n = q.mInstance->getAudio(buf, AF - 100, stride);
+	CHECK(n == AF - 100);
+	CHECK(q.getQueueCount() == 1);
+	CHECK(q.mReadIndex == 2);
+	CHECK(!q.isCurrentlyPlaying(wa));
+	CHECK(q.isCurrentlyPlaying(wb));
+	CHECK(!q.mInstance->hasEnded());
+	for (i = 0; i < AF - 100; i++)
+	{
+		CHECK(buf[i] == a[100 + i]);
+		CHECK(buf[stride + i] == a[AF + 100 + i]);
+	}
+
+	// The first frame of wb is delivered intact on both channels.
+	memset(buf, 0, sizeof(buf));
+	n = q.mInstance->getAudio(buf, 1, stride);
+	CHECK(n == 1);
+	CHECK(buf[0] == b[0]);
+	CHECK(buf[stride] == b[BF]);
+	CHECK(q.getQueueCount() == 1);
+	CHECK(q.mReadIndex == 2);
+
+	// Read exactly to the queue tail.
+	memset(buf, 0, sizeof(buf));
+	n = q.mInstance->getAudio(buf, BF - 1, stride);
+	CHECK(n == BF - 1);
+	CHECK(q.getQueueCount() == 0);
+	CHECK(q.mReadIndex == 3);
+	CHECK(!q.isCurrentlyPlaying(wb));
+	CHECK(q.mInstance->hasEnded());
+	for (i = 0; i < BF - 1; i++)
+	{
+		CHECK(buf[i] == b[1 + i]);
+		CHECK(buf[stride + i] == b[BF + 1 + i]);
+	}
+
+	// Reading past the end reports nothing and leaves the buffer alone.
+	memset(buf, 0, sizeof(buf));
+	buf[0] = 123.0f;
+	buf[stride] = 456.0f;
+	n = q.mInstance->getAudio(buf, 8, stride);
+	CHECK(n == 0);
+	CHECK(buf[0] == 123.0f);
+	CHECK(buf[stride] == 456.0f);
+
+	// Re-enqueue after exhaustion: the write index continues past the old tail
+	// and the entry is read again from its first frame.
+	CHECK(q.play(wb) == SoLoud::SO_NO_ERROR);
+	CHECK(q.getQueueCount() == 1);
+	CHECK(q.mReadIndex == 3);
+	CHECK(q.mWriteIndex == 4);
+	CHECK(q.isCurrentlyPlaying(wb));
+	CHECK(!q.mInstance->hasEnded());
+	memset(buf, 0, sizeof(buf));
+	n = q.mInstance->getAudio(buf, BF, stride);
+	CHECK(n == BF);
+	CHECK(q.getQueueCount() == 0);
+	CHECK(q.mInstance->hasEnded());
+	for (i = 0; i < BF; i++)
+	{
+		CHECK(buf[i] == b[i]);
+		CHECK(buf[stride + i] == b[BF + i]);
+	}
+
+	soloud.deinit();
+}
+
+// Queue playback through the engine: seams and externally visible progress.
+//
+// The queue is drained across two mix calls; the first ends inside the first
+// source, the second runs past the handoff to exactly the end of the queue.
+// Two independent verdicts are taken at each step:
+//  - the audio must match the concatenation oracle (catches a seam that is
+//    shifted, swallowed, duplicated or left on one channel), and
+//  - the queue count, read index, handle validity and stream position must
+//    change at exactly the frame where the audio does (catches counters that
+//    lead or lag the audio while the audio itself is correct).
+// The test then re-enqueues after the queue drained and verifies that the stale
+// handle stays dead, no audio is emitted before the queue is played again, and
+// a fresh play starts the new entry from its first frame.
+//
+// Queue.play
+// Queue.getQueueCount
+// Queue.isCurrentlyPlaying
+// Queue.setParams
+// Queue.setParamsFromAudioSource
+// Soloud.getStreamPosition
+// Soloud.getStreamTime
+// Soloud.isValidVoiceHandle
+// Soloud.getVoiceCount
+// Soloud.getActiveVoiceCount
+void testQueuePlayback()
+{
+	enum { AF = 700, BF = 300, TOTAL = AF + BF };
+	static float a[2 * AF], b[2 * BF];
+	makeQueueSegment(a, AF, 0.05f, 0.0015f, -0.30f, -0.0010f);
+	makeQueueSegment(b, BF, -0.70f, 0.0010f, 0.65f, -0.0015f);
+
+	SoLoud::Soloud soloud;
+	SoLoud::Wav wa, wb;
+	CHECK_RES(soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER, 44100, 2048, 2));
+	CHECK_RES(wa.loadRawWave(a, 2 * AF, 44100, 2, true, false));
+	CHECK_RES(wb.loadRawWave(b, 2 * BF, 44100, 2, true, false));
+	// Match the oracle's resampler so output frames map 1:1 to source frames.
+	soloud.setMainResampler(SoLoud::Soloud::RESAMPLER_POINT);
+
+	SoLoud::Queue q;
+	q.setParamsFromAudioSource(wa);
+	CHECK(q.mChannels == 2);
+	CHECK(fabs(q.mBaseSamplerate - 44100) < 0.5);
+
+	SoLoud::handle h = soloud.play(q);
+	CHECK(h != 0);
+	CHECK(q.getQueueCount() == 0);
+	CHECK(q.play(wa) == SoLoud::SO_NO_ERROR);
+	CHECK(q.play(wb) == SoLoud::SO_NO_ERROR);
+	CHECK(q.getQueueCount() == 2);
+	CHECK(q.mReadIndex == 0);
+	CHECK(q.isCurrentlyPlaying(wa));
+	CHECK(!q.isCurrentlyPlaying(wb));
+	CHECK(soloud.getStreamPosition(h) == 0);
+	CHECK(soloud.getStreamTime(h) == 0);
+
+	const unsigned int chunks[2] = { 512, TOTAL - 512 };
+	float got[2 * TOTAL];
+	memset(got, 0, sizeof(got));
+
+	// First mix call: a partial read, still inside the first source.
+	soloud.mix(got, chunks[0]);
+	CHECK(q.getQueueCount() == 2);
+	CHECK(q.mReadIndex == 0);
+	CHECK(q.isCurrentlyPlaying(wa));
+	CHECK(!q.isCurrentlyPlaying(wb));
+	CHECK(fabs(soloud.getStreamPosition(h) - chunks[0] / 44100.0) < 0.000001);
+	CHECK(fabs(soloud.getStreamTime(h) - chunks[0] / 44100.0) < 0.000001);
+
+	// Second mix call runs through the handoff and ends exactly on the queue
+	// tail. The queue must be empty at that point, not one block later.
+	soloud.mix(got + 2 * chunks[0], chunks[1]);
+	CHECK(q.getQueueCount() == 0);
+	CHECK(q.mReadIndex == 2);
+	CHECK(!q.isCurrentlyPlaying(wa));
+	CHECK(!q.isCurrentlyPlaying(wb));
+	CHECK(!soloud.isValidVoiceHandle(h));
+	CHECK(soloud.getVoiceCount() == 0);
+	CHECK(soloud.getActiveVoiceCount() == 0);
+
+	// Verdict 1: the whole run must be bit-identical to the concatenation oracle.
+	float cat[2 * TOTAL];
+	float ref[2 * TOTAL];
+	int c;
+	for (c = 0; c < 2; c++)
+	{
+		memcpy(cat + c * TOTAL, a + c * AF, sizeof(float) * AF);
+		memcpy(cat + c * TOTAL + AF, b + c * BF, sizeof(float) * BF);
+	}
+	renderQueueReference(ref, cat, TOTAL, chunks, 2);
+	CHECK_BUF_SAME(got, ref, 2 * TOTAL);
+
+	// The seam frame is global frame AF. It must carry b's first frame on both
+	// channels, not a repeat of a's last frame and not a stale right channel.
+	CHECK(got[2 * AF] == ref[2 * AF]);
+	CHECK(got[2 * AF + 1] == ref[2 * AF + 1]);
+	CHECK(fabs(got[2 * AF] - got[2 * (AF - 1)]) > 0.01f);
+	CHECK(fabs(got[2 * AF + 1] - got[2 * (AF - 1) + 1]) > 0.01f);
+
+	// Nothing may leak after the queue drained.
+	float tail[2 * 512];
+	memset(tail, 0x55, sizeof(tail));
+	soloud.mix(tail, 512);
+	CHECK_BUF_ZERO(tail, 2 * 512);
+
+	// Re-enqueue without playing the queue again: the queue accepts the entry
+	// and reports it as current, but the old handle stays dead and no audio is
+	// produced.
+	CHECK(q.play(wa) == SoLoud::SO_NO_ERROR);
+	CHECK(q.getQueueCount() == 1);
+	CHECK(q.isCurrentlyPlaying(wa));
+	CHECK(soloud.getVoiceCount() == 0);
+	CHECK(soloud.getActiveVoiceCount() == 0);
+	CHECK(!soloud.isValidVoiceHandle(h));
+	float silent[2 * 512];
+	memset(silent, 0x55, sizeof(silent));
+	soloud.mix(silent, 512);
+	CHECK_BUF_ZERO(silent, 2 * 512);
+	CHECK(q.getQueueCount() == 1);
+
+	// Playing the queue again restarts it, and the new entry is read from its
+	// first frame.
+	SoLoud::handle h2 = soloud.play(q);
+	CHECK(h2 != 0);
+	CHECK(h2 != h);
+	CHECK(q.getQueueCount() == 1);
+	CHECK(soloud.getStreamPosition(h2) == 0);
+	CHECK(soloud.isValidVoiceHandle(h2));
+
+	const unsigned int replayChunks[2] = { 512, AF - 512 };
+	float replay[2 * AF];
+	memset(replay, 0, sizeof(replay));
+	soloud.mix(replay, replayChunks[0]);
+	CHECK(q.getQueueCount() == 1);
+	CHECK(q.isCurrentlyPlaying(wa));
+	CHECK(fabs(soloud.getStreamPosition(h2) - 512 / 44100.0) < 0.000001);
+	soloud.mix(replay + 2 * replayChunks[0], replayChunks[1]);
+	CHECK(q.getQueueCount() == 0);
+	CHECK(!soloud.isValidVoiceHandle(h2));
+
+	float aref[2 * AF];
+	static float acat[2 * AF];
+	for (c = 0; c < 2; c++)
+		memcpy(acat + c * AF, a + c * AF, sizeof(float) * AF);
+	renderQueueReference(aref, acat, AF, replayChunks, 2);
+	CHECK_BUF_SAME(replay, aref, 2 * AF);
+
+	soloud.deinit();
+}
+
+
 void testMixer()
 {
 	SoLoud::Soloud soloud;
@@ -1557,6 +1900,8 @@ int main(int parc, char ** pars)
 	testFilters();
 	testCore();
 	testSpeech();
+	testQueueHandoff();
+	testQueuePlayback();
 	testSpeedThings();
 //	testMixer();
 	printf("\n%d tests, %d error(s) ", tests, errorcount);
@@ -1578,7 +1923,6 @@ TODO:
 ----
 SoLoud::Monotone
 SoLoud::Openmpt
-SoLoud::Queue
 SoLoud::WavStream
 SoLoud::Vizsn
 SoLoud::Vic
@@ -1614,11 +1958,6 @@ TedSid.loadMem
 TedSid.loadFileToMem
 TedSid.loadFile
 Soloud.getInfo
-Queue.play
-Queue.getQueueCount
-Queue.isCurrentlyPlaying
-Queue.setParamsFromAudioSource
-Queue.setParams
 Vic.setModel
 Vic.getModel
 Vic.setRegister
