@@ -44,6 +44,7 @@ distribution.
 #include "soloud_dcremovalfilter.h"
 #include "soloud_echofilter.h"
 #include "soloud_flangerfilter.h"
+#include "soloud_freeverbfilter.h"
 #include "soloud_lofifilter.h"
 #include "soloud_monotone.h"
 #include "soloud_openmpt.h"
@@ -100,7 +101,7 @@ long getmsec()
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 
-	return (ts->tv_sec * 1000) + (ts->tv_nsec / 1000000)
+	return (ts.tv_sec * 1000) + (ts.tv_nsec / 1000000);
 }
 #endif
 
@@ -160,6 +161,74 @@ void generateTestWave(SoLoud::Wav &aWav)
 		buf[i + 44] = ((i&1)?1:-1)*(char)((sin(i*i * 0.000001) * 0x7f) + i);
 	}
 	aWav.loadMem(buf, buflen, true, false);
+}
+
+// Fill a wav with a single stereo impulse: aLeft on the left channel and
+// aRight on the right channel, both at sample 0, followed by silence.
+void generateStereoImpulse(SoLoud::Wav &aWav, float aLeft, float aRight, unsigned int aSamples)
+{
+	float *data = new float[aSamples * 2];
+	unsigned int i;
+	for (i = 0; i < aSamples * 2; i++)
+		data[i] = 0;
+	data[0] = aLeft;
+	data[aSamples] = aRight;
+	aWav.loadRawWave(data, aSamples * 2, 44100.0f, 2, false, true);
+}
+
+// Fill a wav with a constant (DC) stereo signal. Used to inject energy into
+// a reverb/voice while it is frozen.
+void generateStereoSustain(SoLoud::Wav &aWav, float aValue, unsigned int aSamples)
+{
+	float *data = new float[aSamples * 2];
+	unsigned int i;
+	for (i = 0; i < aSamples; i++)
+	{
+		data[i] = aValue;
+		data[aSamples + i] = aValue;
+	}
+	aWav.loadRawWave(data, aSamples * 2, 44100.0f, 2, false, true);
+}
+
+// Sum of squares per stereo channel of an interleaved buffer.
+void freeverbStereoEnergy(const float *aBuffer, unsigned int aSamples, float &aLeft, float &aRight)
+{
+	double left = 0, right = 0;
+	unsigned int i;
+	for (i = 0; i < aSamples; i++)
+	{
+		double l = aBuffer[i * 2 + 0];
+		double r = aBuffer[i * 2 + 1];
+		left += l * l;
+		right += r * r;
+	}
+	aLeft = (float)left;
+	aRight = (float)right;
+}
+
+// Counts samples where the left and right channels differ. Freeverb's
+// stereo spread makes the two channels distinct even though both are
+// driven from the same mono input, so this guards against a tail being
+// collapsed to one channel.
+int freeverbStereoSeparation(const float *aBuffer, unsigned int aSamples)
+{
+	int diff = 0;
+	unsigned int i;
+	for (i = 0; i < aSamples; i++)
+		if (fabs(aBuffer[i * 2 + 0] - aBuffer[i * 2 + 1]) > 0.0001f)
+			diff++;
+	return diff;
+}
+
+// Counts differing samples between two interleaved stereo buffers.
+int freeverbBufferDifference(const float *aBuffer, const float *aOther, unsigned int aSamples)
+{
+	int diff = 0;
+	unsigned int i;
+	for (i = 0; i < aSamples * 2; i++)
+		if (fabs(aBuffer[i] - aOther[i]) > 0.00001f)
+			diff++;
+	return diff;
 }
 
 void printinfo(const char * format, ...)
@@ -1103,6 +1172,245 @@ void testFilters()
 	soloud.deinit();
 }
 
+// Test the freeverb freeze / thaw behaviour of a stereo tail, including
+// what happens to the two channels when the source voice has already ended
+// (so only the filter tail is left to carry the sound).
+//
+// These tests deliberately avoid CHECKLASTKNOWN: the reverb state is long
+// and diffing against a golden wav would mostly test the golden file rather
+// than the freeze contract. Instead the same run is compared against:
+//  - a control engine that never receives the extra injected voice,
+//  - energy ratios between phases of the same run.
+//
+// SoLoud::FreeverbFilter::FREEZE
+// SoLoud::FreeverbFilter::WET
+// Soloud.setFilterParameter
+// Soloud.getFilterParameter
+// Soloud.setGlobalFilter
+// Wav.loadRawWave
+void testFreeverbFreeze()
+{
+	const unsigned int block = 1000;
+	float scratch[block * 2];
+	float ctlscratch[block * 2];
+	float preL[5], preR[5];
+	float frozenL[12], frozenR[12];
+	float injectedL[4], injectedR[4];
+	float thawL[8], thawR[8];
+	float postL[6], postR[6];
+	float postCtlL[6], postCtlR[6];
+	float sigL = 0, sigR = 0, ctlL = 0, ctlR = 0;
+	int diff;
+	int i;
+	int h;
+
+	SoLoud::Soloud soloud;
+	SoLoud::Soloud control;
+	SoLoud::FreeverbFilter verb;
+	SoLoud::FreeverbFilter controlVerb;
+	SoLoud::Wav impulse;
+	SoLoud::Wav controlImpulse;
+	SoLoud::Wav sustain;
+
+	CHECK_RES(soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER));
+	CHECK_RES(control.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER));
+
+	// Keep post clipping out of the picture so the energy measurements
+	// reflect the reverb state directly.
+	soloud.setPostClipScaler(1.0f);
+	soloud.setGlobalVolume(1.0f);
+	control.setPostClipScaler(1.0f);
+	control.setGlobalVolume(1.0f);
+
+	verb.setParams(0, 0.9f, 0.3f, 1.0f);
+	controlVerb.setParams(0, 0.9f, 0.3f, 1.0f);
+	soloud.setGlobalFilter(0, &verb);
+	control.setGlobalFilter(0, &controlVerb);
+
+	// A left-only impulse seeds the tail. Freeverb's stereo spread immediately
+	// copies energy into the right channel, so both sides end up ringing even
+	// though the input was one-sided. The impulse source is short (~0.1s), so
+	// well before the freeze below the voice has ended and only the filter
+	// tail remains.
+	generateStereoImpulse(impulse, 1.0f, 0.0f, 4410);
+	generateStereoImpulse(controlImpulse, 1.0f, 0.0f, 4410);
+	generateStereoSustain(sustain, 0.8f, 22050);
+
+	soloud.play(impulse, 1.0f);
+	control.play(controlImpulse, 1.0f);
+
+	// Build up a tail in both channels. The control engine gets exactly the
+	// same input and must stay sample-identical to the test engine until we
+	// deliberately diverge them.
+	diff = 0;
+	for (i = 0; i < 5; i++)
+	{
+		soloud.mix(scratch, block);
+		control.mix(ctlscratch, block);
+		freeverbStereoEnergy(scratch, block, preL[i], preR[i]);
+		diff += freeverbBufferDifference(scratch, ctlscratch, block);
+	}
+	CHECK(diff == 0);
+	CHECK(preL[2] > 0);
+	CHECK(preR[2] > 0);
+	// Tail should be decaying while not frozen.
+	CHECK(preL[2] > preL[4]);
+	CHECK(preR[2] > preR[4]);
+	CHECK(freeverbStereoSeparation(scratch, block) > 0);
+
+	// 1. Freeze in the middle of the stereo decay.
+	soloud.setFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE, 1.0f);
+	control.setFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE, 1.0f);
+	CHECK(soloud.getFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE) >= 0.5f);
+
+	// The source voice (only ~0.1s long) has finished by now, so the tail
+	// from here on is carried entirely by the reverb state in the filter.
+	CHECK(soloud.getActiveVoiceCount() == 0);
+
+	diff = 0;
+	for (i = 0; i < 12; i++)
+	{
+		soloud.mix(scratch, block);
+		control.mix(ctlscratch, block);
+		freeverbStereoEnergy(scratch, block, frozenL[i], frozenR[i]);
+		diff += freeverbBufferDifference(scratch, ctlscratch, block);
+	}
+
+	// Freezing must be deterministic and must not restart or reset the tail.
+	CHECK(diff == 0);
+
+	// Both channels keep ringing while frozen; the tail does not collapse
+	// into one channel and does not disappear.
+	CHECK(frozenL[3] > 0);
+	CHECK(frozenR[3] > 0);
+	CHECK(frozenL[11] > frozenL[3] * 0.5f);
+	CHECK(frozenR[11] > frozenR[3] * 0.5f);
+
+	// The two channels must still be distinct while frozen (cross-channel
+	// spread is preserved, not summed to mono).
+	CHECK(freeverbStereoSeparation(scratch, block) > 500);
+
+	// 2. Inject a loud, long stereo voice while frozen. A frozen reverb has
+	// zero input gain, so this must not add any energy to the held tail.
+	h = soloud.play(sustain, 1.0f);
+	diff = 0;
+	for (i = 0; i < 4; i++)
+	{
+		soloud.mix(scratch, block);
+		// The control engine never gets this voice, so it must match.
+		control.mix(ctlscratch, block);
+		freeverbStereoEnergy(scratch, block, injectedL[i], injectedR[i]);
+		diff += freeverbBufferDifference(scratch, ctlscratch, block);
+	}
+	CHECK(diff == 0);
+	CHECK(injectedL[3] <= frozenL[11] * 2.0f);
+	CHECK(injectedR[3] <= frozenR[11] * 2.0f);
+	soloud.stop(h);
+
+	// 3. Unfreeze. No new input is playing; only the held tail resumes
+	// decaying. Both channels must pick up from where the freeze left them.
+	soloud.setFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE, 0.0f);
+	control.setFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE, 0.0f);
+	CHECK(soloud.getFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE) < 0.5f);
+
+	diff = 0;
+	for (i = 0; i < 8; i++)
+	{
+		soloud.mix(scratch, block);
+		control.mix(ctlscratch, block);
+		freeverbStereoEnergy(scratch, block, thawL[i], thawR[i]);
+		diff += freeverbBufferDifference(scratch, ctlscratch, block);
+	}
+	CHECK(diff == 0);
+
+	// The resumed tail must continue from the frozen level rather than
+	// jump, click, or vanish.
+	CHECK(thawL[0] > frozenL[11] * 0.25f);
+	CHECK(thawL[0] < frozenL[11] * 4.0f);
+	CHECK(thawR[0] > frozenR[11] * 0.25f);
+	CHECK(thawR[0] < frozenR[11] * 4.0f);
+
+	// ...and it must be decaying again, in both channels.
+	CHECK(thawL[7] < thawL[0]);
+	CHECK(thawR[7] < thawR[0]);
+
+	// 4. Fresh input after thaw must again feed the reverb on both sides.
+	soloud.play(impulse, 1.0f);
+	for (i = 0; i < 6; i++)
+	{
+		soloud.mix(scratch, block);
+		control.mix(ctlscratch, block);
+		freeverbStereoEnergy(scratch, block, postL[i], postR[i]);
+		freeverbStereoEnergy(ctlscratch, block, postCtlL[i], postCtlR[i]);
+	}
+	for (i = 0; i < 6; i++)
+	{
+		sigL += postL[i];
+		sigR += postR[i];
+		ctlL += postCtlL[i];
+		ctlR += postCtlR[i];
+	}
+
+	// The fresh input dominates the (now nearly dead) control tail.
+	CHECK(sigL > ctlL * 5.0f);
+	CHECK(sigR > ctlR * 5.0f);
+
+	// A new tail grows rather than immediately decaying, and it grows in
+	// both channels even though the impulse itself was left-only.
+	CHECK(postL[2] > thawL[7]);
+	CHECK(postR[2] > thawR[7]);
+	CHECK(postL[5] < postL[2]);
+	CHECK(postR[5] < postR[2]);
+
+	// Test engine and control engine must now differ (only the test engine
+	// received the post-thaw voice).
+	CHECK(freeverbBufferDifference(scratch, ctlscratch, block) > 0);
+
+	soloud.deinit();
+	control.deinit();
+}
+
+// A freeze must be able to start from silence: freezing before any input has
+// entered the filter holds silence rather than replaying stale garbage.
+// Soloud::FreeverbFilter::FREEZE
+void testFreeverbColdFreeze()
+{
+	const unsigned int block = 512;
+	float scratch[block * 2];
+	float left, right;
+	int i;
+	int silent = 1;
+
+	SoLoud::Soloud soloud;
+	SoLoud::FreeverbFilter verb;
+	SoLoud::Wav sustain;
+
+	CHECK_RES(soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER));
+	soloud.setPostClipScaler(1.0f);
+	soloud.setGlobalVolume(1.0f);
+
+	verb.setParams(0, 0.9f, 0.3f, 1.0f);
+	soloud.setGlobalFilter(0, &verb);
+
+	// Freeze the filter before it has ever seen non-zero input.
+	soloud.setFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE, 1.0f);
+	CHECK(soloud.getFilterParameter(0, 0, SoLoud::FreeverbFilter::FREEZE) >= 0.5f);
+
+	generateStereoSustain(sustain, 0.8f, 22050);
+	soloud.play(sustain, 1.0f);
+
+	for (i = 0; i < 6; i++)
+	{
+		soloud.mix(scratch, block);
+		freeverbStereoEnergy(scratch, block, left, right);
+		if (left != 0 || right != 0)
+			silent = 0;
+	}
+	CHECK(silent != 0);
+
+	soloud.deinit();
+}
+
 // Test various core functionality
 // 
 // Soloud.setGlobalVolume
@@ -1555,6 +1863,8 @@ int main(int parc, char ** pars)
 	testPlay();
 	test3d();
 	testFilters();
+	testFreeverbFreeze();
+	testFreeverbColdFreeze();
 	testCore();
 	testSpeech();
 	testSpeedThings();
