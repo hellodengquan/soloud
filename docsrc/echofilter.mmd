@@ -4,26 +4,44 @@ The echo filter in SoLoud is a very simple one. When the sound starts to
 play, the echo filter allocates a buffer to contain the echo samples,
 and loops through this until the sound ends.
 
-The filter does not support changing of parameters on the fly, nor does
-it take changing of relative play speed into account.
+The delay length can be changed while the filter is running, see "Changing
+the delay" below. The filter does not take changing of relative play speed
+into account.
 
 There are two parameters - delay and decay. Delay is the time in seconds
 until the echo, and decay is multiplier for the echo. If the multiplier
 is outside the [0..1[ range, the results are unpredictable.
 
     // Set up echo filter
-    gEchoFilter.setParams(0.5f, 0.5f);  
+    gEchoFilter.setParams(0.5f, 0.5f);
     // Set the filter as the first filter of the bus
-    gBus.setFilter(0, &gEchoFilter); 
+    gBus.setFilter(0, &gEchoFilter);
 
 ### EchoFilter.setParams()
 
 Set the parameters of the filter.
 
     gEchoFilter.setParams(0.5f, 0.5f);
-    
+
 Changing the parameters does not affect "live" sounds. If invalid parameters are
-given, the function will return error.
+given, the function will return error. To change the delay of a running sound,
+use the live parameter access instead.
+
+
+### Changing the delay
+
+When the delay is changed on the fly, the delay line is not reset. The feedback
+tail that has already built up is kept, and the read head is crossfaded from the
+old delay to the new one instead of jumping. This avoids cutting off the tail
+and avoids clicking, and the echoes continue from the old tail instead of
+starting over.
+
+The delay line grows when a longer delay is asked for and never shrinks, so both
+the old and the new delay can always be read back. The crossfade length follows
+the size of the change, from one to twenty milliseconds.
+
+    // Change the delay of a running sound
+    gSoloud.setFilterParameter(handle, 0, SoLoud::EchoFilter::DELAY, 0.75f);
 
 
 ### Live Parameter Access

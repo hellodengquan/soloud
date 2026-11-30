@@ -22,60 +22,224 @@ freely, subject to the following restrictions:
    distribution.
 */
 
+#include <string.h>
 #include "soloud.h"
 #include "soloud_echofilter.h"
+
+// The delay read head is moved with a crossfade instead of a jump. The
+// crossfade is as long as the jump itself, but kept between one and twenty
+// milliseconds: shorter would click on big changes, longer would let the
+// old and new echo positions ring together as a comb filter.
+#define ECHO_TRANSITION_MIN_TIME 0.001f
+#define ECHO_TRANSITION_MAX_TIME 0.020f
+
+// Bounds for the live delay parameter. The upper bound also keeps a runaway
+// fader from allocating an arbitrarily long delay line.
+#define ECHO_MIN_DELAY 0.001f
+#define ECHO_MAX_DELAY 10.0f
 
 namespace SoLoud
 {
 	EchoFilterInstance::EchoFilterInstance(EchoFilter *aParent)
 	{
 		mBuffer = 0;
-		mBufferLength = 0;
 		mBufferMaxLength = 0;
+		mBufferChannels = 0;
 		mOffset = 0;
+		mBufferLength = 0;
+		mOldLength = 0;
+		mTransitionLength = 0;
+		mTransitionPos = 0;
 		initParams(4);
 		mParam[EchoFilter::DELAY] = aParent->mDelay;
 		mParam[EchoFilter::DECAY] = aParent->mDecay;
 		mParam[EchoFilter::FILTER] = aParent->mFilter;
 	}
 
-	void EchoFilterInstance::filter(float *aBuffer, unsigned int aSamples, unsigned int aBufferSize, unsigned int aChannels, float aSamplerate, double aTime)
+	int EchoFilterInstance::delaySamples(float aDelay, float aSamplerate) const
 	{
-		updateParams(aTime);
-		if (mBuffer == 0)
+		// Live parameter access does not validate, so clamp the value the same
+		// way the effect does; this also keeps the line from growing forever.
+		if (aDelay < ECHO_MIN_DELAY)
+			aDelay = ECHO_MIN_DELAY;
+		if (aDelay > ECHO_MAX_DELAY)
+			aDelay = ECHO_MAX_DELAY;
+		int len = (int)ceil(aDelay * aSamplerate);
+		if (len < 1)
+			len = 1;
+		return len;
+	}
+
+	void EchoFilterInstance::growBuffer(int aMinLength, unsigned int aChannels)
+	{
+		int newLength = mBufferMaxLength * 2;
+		if (newLength < aMinLength)
+			newLength = aMinLength;
+		if (newLength < 1)
+			newLength = 1;
+
+		float *newBuffer = new float[newLength * aChannels];
+		if (newBuffer == 0)
+			return;
+
+		// Copy history age-wise so that a sample's age in the line does not
+		// change: after the copy the write head is at index 0, the sample
+		// written one step ago is at newLength-1, twice as long ago twice as
+		// far, and so on. This is what keeps the tail of the feedback loop
+		// valid across the change.
+		int a, j;
+		for (j = 0; j < (int)aChannels; j++)
 		{
-			// We only know channels and sample rate at this point.. not really optimal
-			mBufferMaxLength = (int)ceil(mParam[EchoFilter::DELAY] * aSamplerate);
-			mBuffer = new float[mBufferMaxLength * aChannels];
-			unsigned int i;
-			for (i = 0; i < mBufferMaxLength * aChannels; i++)
+			int oldofs = j * mBufferMaxLength;
+			int newofs = j * newLength;
+			newBuffer[newofs] = 0;
+			for (a = 1; a < newLength; a++)
 			{
-				mBuffer[i] = 0;
+				int oldindex = mOffset - a;
+				if (oldindex < 0)
+					oldindex += mBufferMaxLength;
+				newBuffer[newofs + newLength - a] = (a <= mBufferMaxLength) ? mBuffer[oldofs + oldindex] : 0;
 			}
 		}
 
-		mBufferLength = (int)ceil(mParam[EchoFilter::DELAY] * aSamplerate);
-		if (mBufferLength > mBufferMaxLength)
-			mBufferLength = mBufferMaxLength;
+		delete[] mBuffer;
+		mBuffer = newBuffer;
+		mBufferMaxLength = newLength;
+		mOffset = 0;
+	}
+
+	void EchoFilterInstance::filter(float *aBuffer, unsigned int aSamples, unsigned int aBufferSize, unsigned int aChannels, float aSamplerate, double aTime)
+	{
+		updateParams(aTime);
+
+		int requested = delaySamples(mParam[EchoFilter::DELAY], aSamplerate);
+
+		if (mBuffer == 0 || mBufferChannels != (int)aChannels)
+		{
+			// We only know channels and sample rate at this point.. not really optimal
+			delete[] mBuffer;
+			mBufferMaxLength = requested;
+			mBufferChannels = (int)aChannels;
+			mBuffer = new float[mBufferMaxLength * aChannels];
+			memset(mBuffer, 0, sizeof(float) * mBufferMaxLength * aChannels);
+			mOffset = 0;
+			mBufferLength = requested;
+			mOldLength = requested;
+			mTransitionLength = 0;
+			mTransitionPos = 0;
+		}
+		else
+		{
+			// Grow, never shrink: the delay line has to outlive the old delay
+			// so its feedback tail is still there for the transition and for
+			// any later delay change.
+			if (requested > mBufferMaxLength)
+				growBuffer(requested, aChannels);
+			if (requested > mBufferMaxLength)
+				requested = mBufferMaxLength;
+
+			if (requested != mBufferLength)
+			{
+				// The old read head has to continue from where the current
+				// blend actually is, so rapid successive changes keep the
+				// already-faded position instead of snapping back.
+				int oldLength = mBufferLength;
+				if (mTransitionLength > 0)
+				{
+					float g = mTransitionPos / (float)mTransitionLength;
+					oldLength = (int)floor(mOldLength + (mBufferLength - mOldLength) * g + 0.5f);
+					if (oldLength < 1)
+						oldLength = 1;
+					if (oldLength > mBufferMaxLength)
+						oldLength = mBufferMaxLength;
+				}
+
+				mOldLength = oldLength;
+				mBufferLength = requested;
+				if (mBufferLength == mOldLength)
+				{
+					mTransitionLength = 0;
+					mTransitionPos = 0;
+				}
+				else
+				{
+					int jump = mBufferLength - mOldLength;
+					if (jump < 0)
+						jump = -jump;
+					int minTransition = (int)ceil(ECHO_TRANSITION_MIN_TIME * aSamplerate);
+					int maxTransition = (int)ceil(ECHO_TRANSITION_MAX_TIME * aSamplerate);
+					mTransitionLength = jump;
+					if (mTransitionLength < minTransition)
+						mTransitionLength = minTransition;
+					if (mTransitionLength > maxTransition)
+						mTransitionLength = maxTransition;
+					if (mTransitionLength < 1)
+						mTransitionLength = 1;
+					mTransitionPos = 0;
+				}
+			}
+		}
+
+		const float filter = mParam[EchoFilter::FILTER];
+		const float decay = mParam[EchoFilter::DECAY];
+		const float wet = mParam[EchoFilter::WET];
 
 		unsigned int i, j;
-		int prevofs = (mOffset + mBufferLength - 1) % mBufferLength;
 		for (i = 0; i < aSamples; i++)
 		{
+			int prevofs = mOffset - 1;
+			if (prevofs < 0)
+				prevofs += mBufferMaxLength;
+			int newofs = mOffset - mBufferLength;
+			if (newofs < 0)
+				newofs += mBufferMaxLength;
+
+			bool transitioning = mTransitionLength > 0;
+			int oldofs = 0;
+			float g = 1.0f;
+			if (transitioning)
+			{
+				oldofs = mOffset - mOldLength;
+				if (oldofs < 0)
+					oldofs += mBufferMaxLength;
+				g = (mTransitionPos + 1) / (float)mTransitionLength;
+				if (g > 1.0f)
+					g = 1.0f;
+			}
+
 			for (j = 0; j < aChannels; j++)
 			{
-				int chofs = j * mBufferLength;
+				int chofs = j * mBufferMaxLength;
 				int bchofs = j * aBufferSize;
-				
-				mBuffer[mOffset + chofs] = mParam[EchoFilter::FILTER] * mBuffer[prevofs + chofs] + (1 - mParam[EchoFilter::FILTER]) * mBuffer[mOffset + chofs];
-				
-				float n = aBuffer[i + bchofs] + mBuffer[mOffset + chofs] * mParam[EchoFilter::DECAY];
-				mBuffer[mOffset + chofs] = n;
 
-				aBuffer[i + bchofs] += (n - aBuffer[i + bchofs]) * mParam[EchoFilter::WET];
+				float delayed = mBuffer[chofs + newofs];
+				if (transitioning)
+				{
+					delayed = mBuffer[chofs + oldofs] + (delayed - mBuffer[chofs + oldofs]) * g;
+				}
+
+				mBuffer[chofs + mOffset] = filter * mBuffer[chofs + prevofs] + (1 - filter) * delayed;
+
+				float n = aBuffer[i + bchofs] + mBuffer[chofs + mOffset] * decay;
+				mBuffer[chofs + mOffset] = n;
+
+				aBuffer[i + bchofs] += (n - aBuffer[i + bchofs]) * wet;
 			}
-			prevofs = mOffset;
-			mOffset = (mOffset + 1) % mBufferLength;
+
+			mOffset++;
+			if (mOffset >= mBufferMaxLength)
+				mOffset = 0;
+
+			if (transitioning)
+			{
+				mTransitionPos++;
+				if (mTransitionPos >= mTransitionLength)
+				{
+					mTransitionLength = 0;
+					mTransitionPos = 0;
+					mOldLength = mBufferLength;
+				}
+			}
 		}
 	}
 
@@ -130,13 +294,18 @@ namespace SoLoud
 	{
 		switch (aParamIndex)
 		{
-		case DELAY: return mDelay;
+		case DELAY: return ECHO_MAX_DELAY;
 		}
 		return 1;
 	}
 
 	float EchoFilter::getParamMin(unsigned int aParamIndex)
 	{
+		switch (aParamIndex)
+		{
+		case DELAY: return ECHO_MIN_DELAY;
+		case DECAY: return 0.001f;
+		}
 		return 0;
 	}
 

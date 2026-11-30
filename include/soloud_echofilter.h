@@ -33,10 +33,29 @@ namespace SoLoud
 
 	class EchoFilterInstance : public FilterInstance
 	{
+		// Delay line. The buffer is channel-major, mBufferMaxLength floats per
+		// channel, and mOffset is the write head. Its length is only grown,
+		// never shrunk, so the feedback tail already in the line survives
+		// changes to the delay.
 		float *mBuffer;
-		int mBufferLength;
 		int mBufferMaxLength;
+		int mBufferChannels;
 		int mOffset;
+
+		// Read head for the currently selected delay, in samples. mOldLength
+		// is the read head the previous delay was read from. When the delay
+		// changes, the output crossfades from mOldLength to mBufferLength over
+		// mTransitionLength samples so both the stored tail and the feedback
+		// loop keep going, and the old read position is not snapped to.
+		// The two heads also double as the read taps: mBufferLength is where
+		// the delay output is taken from, mOldLength only during a transition.
+		int mBufferLength;
+		int mOldLength;
+		int mTransitionLength;
+		int mTransitionPos;
+
+		void growBuffer(int aMinLength, unsigned int aChannels);
+		int delaySamples(float aDelay, float aSamplerate) const;
 
 	public:
 		virtual void filter(float *aBuffer, unsigned int aSamples, unsigned int aBufferSize, unsigned int aChannels, float aSamplerate, time aTime);

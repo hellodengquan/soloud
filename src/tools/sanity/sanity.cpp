@@ -37,6 +37,7 @@ distribution.
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 
 #include "soloud.h"
 #include "soloud_bassboostfilter.h"
@@ -1349,7 +1350,178 @@ void testCore()
 	soloud.deinit();
 }
 
-// Test speech audio source
+// Test changing the echo filter delay while the filter is running.
+//
+// The delay line keeps its history when the delay length changes, so the
+// feedback tail that was already in the line is still there afterwards, and
+// the read head is moved between the old and new delay with a transition
+// instead of snapping. A single impulse shows the whole life of the tail as a
+// train of echoes spaced by the delay that was in effect when they were made.
+//
+// EchoFilter.setParams
+// Soloud.setFilterParameter
+// Soloud.setGlobalFilter
+static float echoTestBuffer[8192];
+
+static float echoPeakNear(int aCenter, int aRadius)
+{
+	float peak = 0;
+	int i;
+	for (i = aCenter - aRadius; i <= aCenter + aRadius; i++)
+	{
+		if (i >= 0 && i < 8192 && fabs(echoTestBuffer[i]) > peak)
+			peak = (float)fabs(echoTestBuffer[i]);
+	}
+	return peak;
+}
+
+static float echoPeakIn(int aStart, int aEnd)
+{
+	float peak = 0;
+	int i;
+	for (i = aStart; i < aEnd; i++)
+	{
+		if (i >= 0 && i < 8192 && fabs(echoTestBuffer[i]) > peak)
+			peak = (float)fabs(echoTestBuffer[i]);
+	}
+	return peak;
+}
+
+static double echoEnergyIn(int aStart, int aEnd)
+{
+	double energy = 0;
+	int i;
+	for (i = aStart; i < aEnd; i++)
+	{
+		if (i >= 0 && i < 8192)
+			energy += (double)echoTestBuffer[i] * echoTestBuffer[i];
+	}
+	return energy;
+}
+
+static void echoDelayChangeSetup(SoLoud::Soloud &aSoloud, SoLoud::Wav &aWav, SoLoud::EchoFilter &aEcho, float aDelay)
+{
+	static float impulse[8192];
+	memset(impulse, 0, sizeof(impulse));
+	impulse[0] = 1;
+	aWav.loadRawWave(impulse, 8192, 8000.0f, 1, true, false);
+	aEcho.setParams(aDelay, 0.5f, 0.0f);
+	aSoloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER, 8000, 2048, 1);
+	aSoloud.setPostClipScaler(1.0f);
+	aSoloud.setGlobalFilter(0, &aEcho);
+	memset(echoTestBuffer, 0, sizeof(echoTestBuffer));
+}
+
+static void echoDelayChangeMix(SoLoud::Soloud &aSoloud, int aFrom, int aTo)
+{
+	while (aFrom < aTo)
+	{
+		int n = (aTo - aFrom < 512) ? (aTo - aFrom) : 512;
+		aSoloud.mix(echoTestBuffer + aFrom, n);
+		aFrom += n;
+	}
+}
+
+void testEchoDelayChange()
+{
+	SoLoud::Soloud soloud;
+	SoLoud::Wav wav;
+	SoLoud::EchoFilter echo;
+	int handle;
+	float base;
+
+	// Delay lengthened from 0.05s to 0.075s between echoes, so the transition
+	// itself is silent. The first echoes (at 0.05s, 0.1s) are unaffected because
+	// they happen before the change; the echoes made after the change are spaced
+	// by the new 0.075s delay, starting with the one at 2*0.05 + 0.075 = 0.175s.
+	// The old 0.15s position must not be re-read, which is what the old code
+	// did when it reinterpreted the line.
+	echoDelayChangeSetup(soloud, wav, echo, 0.05f);
+	handle = soloud.play(wav);
+	soloud.setPanAbsolute(handle, 1.0f, 0.0f);
+	echoDelayChangeMix(soloud, 0, 900);
+	soloud.setFilterParameter(0, 0, SoLoud::EchoFilter::DELAY, 0.075f);
+	echoDelayChangeMix(soloud, 900, 5000);
+	soloud.stopAll();
+	soloud.setGlobalFilter(0, 0);
+
+	base = echoPeakNear(1, 2);
+	CHECK(base > 0.5f);
+	CHECK(echoPeakNear(401, 4) > 0.4f * base);		// first echo, old delay
+	CHECK(echoPeakNear(801, 4) > 0.2f * base);		// second echo, old delay
+	CHECK(echoPeakNear(1201, 4) < 0.01f * base);	// old re-read position is silent
+	CHECK(echoPeakNear(1401, 4) > 0.1f * base);		// first echo of the new delay
+	CHECK(echoPeakNear(2001, 4) > 0.05f * base);	// second echo of the new delay
+	CHECK(echoPeakIn(900, 1060) < 0.2f * base);		// transition is not a swell
+	CHECK_BUF_NONZERO(echoTestBuffer, 8192);
+
+	soloud.deinit();
+
+	// The same lengthening, but this time the change lands on top of an echo
+	// (the 0.15s echo is being read while the line is moving the read head).
+	// The crossfade keeps that echo from vanishing outright and keeps the
+	// transition region quiet instead of letting both positions ring together.
+	echoDelayChangeSetup(soloud, wav, echo, 0.05f);
+	handle = soloud.play(wav);
+	soloud.setPanAbsolute(handle, 1.0f, 0.0f);
+	echoDelayChangeMix(soloud, 0, 1100);
+	soloud.setFilterParameter(0, 0, SoLoud::EchoFilter::DELAY, 0.075f);
+	echoDelayChangeMix(soloud, 1100, 5000);
+	soloud.stopAll();
+	soloud.setGlobalFilter(0, 0);
+
+	base = echoPeakNear(1, 2);
+	CHECK(base > 0.5f);
+	CHECK(echoPeakNear(1201, 4) < 0.1f * base);		// echo is fading, not jumping
+	CHECK(echoPeakNear(1401, 4) > 0.1f * base);		// new delay takes over
+	CHECK(echoEnergyIn(1100, 1260) < 0.01 * echoEnergyIn(0, 1100));
+
+	soloud.deinit();
+
+	// Delay lengthened far beyond the original line length: the line grows and
+	// the tail has to survive the reallocation. The impulse at 0.05s is still
+	// followed by its echo at 0.1s, and the next echoes move to 0.5s apart.
+	echoDelayChangeSetup(soloud, wav, echo, 0.05f);
+	handle = soloud.play(wav);
+	soloud.setPanAbsolute(handle, 1.0f, 0.0f);
+	echoDelayChangeMix(soloud, 0, 900);
+	soloud.setFilterParameter(0, 0, SoLoud::EchoFilter::DELAY, 0.40f);
+	echoDelayChangeMix(soloud, 900, 8000);
+	soloud.stopAll();
+	soloud.setGlobalFilter(0, 0);
+
+	base = echoPeakNear(1, 2);
+	CHECK(base > 0.5f);
+	CHECK(echoPeakNear(401, 4) > 0.4f * base);		// tail from before the change
+	CHECK(echoPeakNear(801, 4) > 0.2f * base);		// still there after growing
+	CHECK(echoPeakNear(4001, 4) > 0.1f * base);		// first echo at the new delay
+	CHECK(echoPeakNear(7201, 4) > 0.05f * base);	// next one, 0.4s later
+	CHECK(echoPeakNear(1201, 4) < 0.01f * base);	// no leftover at the old spacing
+
+	soloud.deinit();
+
+	// Delay shortened from 0.1s to 0.05s. Echoes already scheduled at the old
+	// spacing (0.1s, 0.2s) keep coming, new ones fall back to 0.05s spacing,
+	// and the feedback tail continues rather than restarting.
+	echoDelayChangeSetup(soloud, wav, echo, 0.1f);
+	handle = soloud.play(wav);
+	soloud.setPanAbsolute(handle, 1.0f, 0.0f);
+	echoDelayChangeMix(soloud, 0, 900);
+	soloud.setFilterParameter(0, 0, SoLoud::EchoFilter::DELAY, 0.05f);
+	echoDelayChangeMix(soloud, 900, 5000);
+	soloud.stopAll();
+	soloud.setGlobalFilter(0, 0);
+
+	base = echoPeakNear(1, 2);
+	CHECK(base > 0.5f);
+	CHECK(echoPeakNear(801, 4) > 0.4f * base);		// echo at old 0.1s delay
+	CHECK(echoPeakNear(1201, 4) > 0.2f * base);		// new 0.05s spacing from then on
+	CHECK(echoPeakNear(1201, 4) < 0.5f * base);		// but the head moved, not jumped
+	CHECK(echoPeakNear(1601, 4) > 0.1f * base);
+	CHECK(echoPeakNear(2001, 4) > 0.05f * base);
+
+	soloud.deinit();
+}
 //
 // Speech.setText
 // Speech.setParams
@@ -1555,6 +1727,7 @@ int main(int parc, char ** pars)
 	testPlay();
 	test3d();
 	testFilters();
+	testEchoDelayChange();
 	testCore();
 	testSpeech();
 	testSpeedThings();
