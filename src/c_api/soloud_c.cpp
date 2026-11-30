@@ -1982,6 +1982,12 @@ void RobotizeFilter_setParams(void * aClassPtr, float aFreq, int aWaveform)
 	cl->setParams(aFreq, aWaveform);
 }
 
+void RobotizeFilter_setParamsEx(void * aClassPtr, float aFreq, int aWaveform, int aSync)
+{
+	RobotizeFilter * cl = (RobotizeFilter *)aClassPtr;
+	cl->setParams(aFreq, aWaveform, !!aSync);
+}
+
 void * RobotizeFilter_create()
 {
   return (void *)new RobotizeFilter;

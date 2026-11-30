@@ -39,9 +39,15 @@ namespace SoLoud
 		{
 			WET = 0,
 			FREQ,
-			WAVE
+			WAVE,
+			SYNC
 		};
 		RobotizeFilter *mParent;
+		// Continuous carrier phase (0..1) of each channel while phase locking
+		// to the playback clock is enabled.
+		double mPhase[MAX_CHANNELS];
+		// Playback clock time each channel's phase was last anchored to.
+		time mLastAnchorTime[MAX_CHANNELS];
 	public:
 		virtual void filterChannel(float *aBuffer, unsigned int aSamples, float aSamplerate, time aTime, unsigned int aChannel, unsigned int aChannels);
 		RobotizeFilterInstance(RobotizeFilter *aParent);
@@ -54,16 +60,22 @@ namespace SoLoud
 		{
 			WET = 0,
 			FREQ,
-			WAVE
+			WAVE,
+			SYNC
 		};
 		float mFreq;
 		int mWave;
+		// When true, the modulation carrier is derived from the global playback
+		// clock instead of the source stream, so every instance shares the same
+		// phase and the modulation period is independent of the source sample
+		// rate and of the source block boundaries.
+		bool mSync;
 		virtual int getParamCount();
 		virtual const char* getParamName(unsigned int aParamIndex);
 		virtual unsigned int getParamType(unsigned int aParamIndex);
 		virtual float getParamMax(unsigned int aParamIndex);
 		virtual float getParamMin(unsigned int aParamIndex);
-		void setParams(float aFreq, int aWaveform);
+		void setParams(float aFreq, int aWaveform, bool aSync = false);
 		virtual FilterInstance *createInstance();
 		RobotizeFilter();
 	};

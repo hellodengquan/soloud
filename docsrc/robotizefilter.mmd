@@ -9,7 +9,24 @@ can be selected for different effects.
 Set the parameters for the filter. Does not affect "live" sounds.
 
     robo.setParams(30, 0);
-    
+
+The optional third parameter turns on playback-clock phase locking:
+
+    robo.setParams(30, 0, true);
+
+By default the modulation carrier is derived from each stream, so separate
+voices (or filters on separate voices) each get their own carrier position, and
+the modulation period is quantized to whole samples of the source sample rate.
+With phase locking enabled, the carrier is derived from the global playback
+clock instead: every instance of the filter, including one that starts playing
+later, lines up on the same carrier position for the same playback time, both
+channels of a voice share that position, and the modulation period depends only
+on the frequency (and is not affected by the source sample rate or by how the
+source is split into mix blocks). This is useful, for example, when several
+robotized voices should sound as one, or when voices are added on the beat.
+
+The same switch is available as the live "Sync" parameter.
+
 Supported waveforms include:
 
 | Waveform | Description |

@@ -103,6 +103,7 @@ enum SOLOUD_ENUMS
 	ROBOTIZEFILTER_WET = 0,
 	ROBOTIZEFILTER_FREQ = 1,
 	ROBOTIZEFILTER_WAVE = 2,
+	ROBOTIZEFILTER_SYNC = 3,
 	SFXR_COIN = 0,
 	SFXR_LASER = 1,
 	SFXR_EXPLOSION = 2,
@@ -550,6 +551,7 @@ unsigned int RobotizeFilter_getParamType(RobotizeFilter * aRobotizeFilter, unsig
 float RobotizeFilter_getParamMax(RobotizeFilter * aRobotizeFilter, unsigned int aParamIndex);
 float RobotizeFilter_getParamMin(RobotizeFilter * aRobotizeFilter, unsigned int aParamIndex);
 void RobotizeFilter_setParams(RobotizeFilter * aRobotizeFilter, float aFreq, int aWaveform);
+void RobotizeFilter_setParamsEx(RobotizeFilter * aRobotizeFilter, float aFreq, int aWaveform, int aSync /* = false */);
 RobotizeFilter * RobotizeFilter_create();
 
 /*

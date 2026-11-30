@@ -37,6 +37,8 @@ distribution.
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
+#include <math.h>
 
 #include "soloud.h"
 #include "soloud_bassboostfilter.h"
@@ -100,7 +102,7 @@ long getmsec()
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 
-	return (ts->tv_sec * 1000) + (ts->tv_nsec / 1000000)
+	return (ts.tv_sec * 1000) + (ts.tv_nsec / 1000000);
 }
 #endif
 
@@ -1103,6 +1105,110 @@ void testFilters()
 	soloud.deinit();
 }
 
+// Test the playback-clock phase locked mode of RobotizeFilter.
+// The carrier is derived from the clock time, so:
+// - an instance that starts late must line up with one already running,
+// - the modulation period must not change with the sample rate,
+// - splitting the processing into differently sized blocks within one clock
+//   tick must not change the carrier.
+void testRobotizeSync()
+{
+	SoLoud::RobotizeFilter rob;
+	rob.setParams(5, SoLoud::Soloud::WAVE_SIN, true);
+
+	CHECK(rob.getParamCount() == 4);
+	CHECK(strcmp(rob.getParamName(3), "Sync") == 0);
+	CHECK(rob.getParamType(3) == SoLoud::Filter::BOOL_PARAM);
+	CHECK(rob.getParamMin(3) == 0 && rob.getParamMax(3) == 1);
+
+	const unsigned int n = 200;
+	float in[n];
+	unsigned int i;
+	for (i = 0; i < n; i++)
+		in[i] = 1.0f;
+
+	// An instance that has been playing for a while and a fresh instance fed
+	// the same clock time must produce the same carrier.
+	SoLoud::RobotizeFilterInstance *early = dynamic_cast<SoLoud::RobotizeFilterInstance *>(rob.createInstance());
+	SoLoud::RobotizeFilterInstance *late = dynamic_cast<SoLoud::RobotizeFilterInstance *>(rob.createInstance());
+	CHECK(early != 0 && late != 0);
+
+	float a[n], b[n];
+	for (i = 0; i < n; i++)
+		a[i] = in[i];
+	early->filterChannel(a, n, 44100.0f, 0.0, 0, 2);
+	for (i = 0; i < n; i++)
+		a[i] = in[i];
+	early->filterChannel(a, n, 44100.0f, 0.01, 0, 2);
+	for (i = 0; i < n; i++)
+		a[i] = in[i];
+	early->filterChannel(a, n, 44100.0f, 0.02, 0, 2);
+	for (i = 0; i < n; i++)
+		a[i] = in[i];
+	early->filterChannel(a, n, 44100.0f, 0.03, 0, 2);
+
+	for (i = 0; i < n; i++)
+		b[i] = in[i];
+	late->filterChannel(b, n, 44100.0f, 0.03, 0, 2);
+
+	CHECK_BUF_SAME(a, b, n);
+
+	// Both channels of a voice must share the carrier.
+	float ch0[n], ch1[n];
+	for (i = 0; i < n; i++)
+	{
+		ch0[i] = in[i];
+		ch1[i] = in[i];
+	}
+	early->filterChannel(ch0, n, 44100.0f, 0.5, 0, 2);
+	early->filterChannel(ch1, n, 44100.0f, 0.5, 1, 2);
+	CHECK_BUF_SAME(ch0, ch1, n);
+
+	// The same clock time and frequency must give the same period regardless
+	// of the sample rate: the carrier at sample k of 44100 Hz must match
+	// sample k/2 of 22050 Hz (allow for the /2 index rounding and float drift).
+	SoLoud::RobotizeFilterInstance *r44 = dynamic_cast<SoLoud::RobotizeFilterInstance *>(rob.createInstance());
+	SoLoud::RobotizeFilterInstance *r22 = dynamic_cast<SoLoud::RobotizeFilterInstance *>(rob.createInstance());
+	CHECK(r44 != 0 && r22 != 0);
+	float s44[n * 2], s22[n];
+	for (i = 0; i < n * 2; i++)
+		s44[i] = in[i % n];
+	for (i = 0; i < n; i++)
+		s22[i] = in[i];
+	r44->filterChannel(s44, n * 2, 44100.0f, 3.0, 0, 1);
+	r22->filterChannel(s22, n, 22050.0f, 3.0, 0, 1);
+	int rate_mismatch = 0;
+	for (i = 0; i < n; i++)
+		if (fabs(s44[i * 2] - s22[i]) > 0.001)
+			rate_mismatch++;
+	CHECK(rate_mismatch == 0);
+
+	// Splitting the same clock tick into differently sized blocks must not
+	// change the carrier.
+	SoLoud::RobotizeFilterInstance *one = dynamic_cast<SoLoud::RobotizeFilterInstance *>(rob.createInstance());
+	SoLoud::RobotizeFilterInstance *two = dynamic_cast<SoLoud::RobotizeFilterInstance *>(rob.createInstance());
+	CHECK(one != 0 && two != 0);
+	float whole[n], split[n];
+	for (i = 0; i < n; i++)
+	{
+		whole[i] = in[i];
+		split[i] = in[i];
+	}
+	one->filterChannel(whole, n, 44100.0f, 4.0, 0, 1);
+	for (i = 0; i < n; i++)
+		split[i] = in[i];
+	two->filterChannel(split, n / 2, 44100.0f, 4.0, 0, 1);
+	two->filterChannel(split + n / 2, n / 2, 44100.0f, 4.0, 0, 1);
+	CHECK_BUF_SAME(whole, split, n);
+
+	delete early;
+	delete late;
+	delete r44;
+	delete r22;
+	delete one;
+	delete two;
+}
+
 // Test various core functionality
 // 
 // Soloud.setGlobalVolume
@@ -1555,6 +1661,7 @@ int main(int parc, char ** pars)
 	testPlay();
 	test3d();
 	testFilters();
+	testRobotizeSync();
 	testCore();
 	testSpeech();
 	testSpeedThings();

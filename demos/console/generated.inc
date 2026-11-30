@@ -1691,6 +1691,11 @@ void call_RobotizeFilter_setParams()
   RobotizeFilter_setParams((RobotizeFilter *)gVar[gCmd[3]].p, (float)getVarOrFloat(gCmd[4]), (int)getVarOrInt(gCmd[5]));
 }
 
+void call_RobotizeFilter_setParamsEx()
+{
+  RobotizeFilter_setParamsEx((RobotizeFilter *)gVar[gCmd[3]].p, (float)getVarOrFloat(gCmd[4]), (int)getVarOrInt(gCmd[5]), (int)getVarOrInt(gCmd[6]));
+}
+
 void call_RobotizeFilter_create()
 {
   RobotizeFilter * res = (RobotizeFilter *)RobotizeFilter_create();
@@ -3832,6 +3837,10 @@ void setup_soloud_calls()
   gSoloudCalls["RobotizeFilter"]["setParams"].info = "void RobotizeFilter_setParams( \n    RobotizeFilter * aRobotizeFilter,\n    float aFreq,\n    int aWaveform)";
   gSoloudCalls["RobotizeFilter"]["setParams"].parcount = 3;
   gSoloudCalls["RobotizeFilter"]["setParams"].varmask = 1;
+  gSoloudCalls["RobotizeFilter"]["setParamsEx"].p = call_RobotizeFilter_setParamsEx;
+  gSoloudCalls["RobotizeFilter"]["setParamsEx"].info = "void RobotizeFilter_setParamsEx( \n    RobotizeFilter * aRobotizeFilter,\n    float aFreq,\n    int aWaveform,\n    int aSync)";
+  gSoloudCalls["RobotizeFilter"]["setParamsEx"].parcount = 4;
+  gSoloudCalls["RobotizeFilter"]["setParamsEx"].varmask = 1;
   gSoloudCalls["RobotizeFilter"]["create"].p = call_RobotizeFilter_create;
   gSoloudCalls["RobotizeFilter"]["create"].info = "RobotizeFilter * RobotizeFilter_create()";
   gSoloudCalls["RobotizeFilter"]["create"].parcount = 0;

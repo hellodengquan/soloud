@@ -324,6 +324,7 @@ EXPORTS
 	RobotizeFilter_getParamMax
 	RobotizeFilter_getParamMin
 	RobotizeFilter_setParams
+	RobotizeFilter_setParamsEx
 	RobotizeFilter_create
 	Sfxr_destroy
 	Sfxr_create
