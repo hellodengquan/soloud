@@ -72,7 +72,7 @@ group is empty.
 		
 ### Soloud.isVoiceGroupEmpty()
 
-Checks whether a voice group is empty. SoLoud automatically trims the voice groups 
+Checks whether a voice group is empty. SoLoud automatically trims the voice groups
 of voices that have ended, so the group may be empty even though you've added valid
 voice handles to it.
 
@@ -80,4 +80,27 @@ voice handles to it.
     {
         party_on();
     }
+
+### Soloud.setVoiceGroupSampleCutoff()
+
+Schedules all current and future members of a voice group to fade out and stop at the
+same output sample. The argument is the number of output samples from now until the
+group is silent; the fade-out spans exactly that window. Because the end point is
+stored on the group rather than on the individual voices, a member that ends naturally
+(or whose voice slot gets reused) does not shorten the fade-out of the remaining
+members: all members that are still playing reach silence on the same sample.
+
+    // Cross-fade from one track to another over 150 ms, then switch
+    soloud.setVoiceGroupSampleCutoff(old_music_group, 6615); // 0.15s at 44100 Hz
+    soloud.fadeVolume(new_music_group, 1, 0.15f);
+    soloud.setPause(new_music_group, 0);
+
+Passing 0 clears the cutoff and lets the members play on their own timelines again.
+
+### Soloud.getVoiceGroupSampleCutoff()
+
+Returns how many output samples are left until the group's shared cutoff, or 0 if no
+cutoff is set.
+
+    unsigned int remaining = soloud.getVoiceGroupSampleCutoff(voicegroup);
 

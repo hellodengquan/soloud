@@ -257,6 +257,8 @@ int Soloud_destroyVoiceGroup(Soloud * aSoloud, unsigned int aVoiceGroupHandle);
 int Soloud_addVoiceToGroup(Soloud * aSoloud, unsigned int aVoiceGroupHandle, unsigned int aVoiceHandle);
 int Soloud_isVoiceGroup(Soloud * aSoloud, unsigned int aVoiceGroupHandle);
 int Soloud_isVoiceGroupEmpty(Soloud * aSoloud, unsigned int aVoiceGroupHandle);
+unsigned int Soloud_setVoiceGroupSampleCutoff(Soloud * aSoloud, unsigned int aVoiceGroupHandle, unsigned int aSamples);
+unsigned int Soloud_getVoiceGroupSampleCutoff(Soloud * aSoloud, unsigned int aVoiceGroupHandle);
 void Soloud_update3dAudio(Soloud * aSoloud);
 int Soloud_set3dSoundSpeed(Soloud * aSoloud, float aSpeed);
 float Soloud_get3dSoundSpeed(Soloud * aSoloud);

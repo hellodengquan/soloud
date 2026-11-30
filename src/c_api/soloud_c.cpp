@@ -613,6 +613,18 @@ int Soloud_isVoiceGroupEmpty(void * aClassPtr, unsigned int aVoiceGroupHandle)
 	return cl->isVoiceGroupEmpty(aVoiceGroupHandle);
 }
 
+unsigned int Soloud_setVoiceGroupSampleCutoff(void * aClassPtr, unsigned int aVoiceGroupHandle, unsigned int aSamples)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	return cl->setVoiceGroupSampleCutoff(aVoiceGroupHandle, aSamples);
+}
+
+unsigned int Soloud_getVoiceGroupSampleCutoff(void * aClassPtr, unsigned int aVoiceGroupHandle)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	return cl->getVoiceGroupSampleCutoff(aVoiceGroupHandle);
+}
+
 void Soloud_update3dAudio(void * aClassPtr)
 {
 	Soloud * cl = (Soloud *)aClassPtr;

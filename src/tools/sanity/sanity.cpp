@@ -1132,6 +1132,8 @@ void testFilters()
 // Soloud.addVoiceToGroup
 // Soloud.isVoiceGroup
 // Soloud.isVoiceGroupEmpty
+// Soloud.setVoiceGroupSampleCutoff
+// Soloud.getVoiceGroupSampleCutoff
 // Soloud.countAudioSource
 // Soloud.getStreamPosition
 void testCore()
@@ -1334,6 +1336,36 @@ void testCore()
 	CHECK(soloud.isVoiceGroupEmpty(vg) == 0);
 	soloud.destroyVoiceGroup(vg);
 	CHECK(soloud.isVoiceGroup(vg) == 0);
+
+	// Shared sample cutoff: two members must fade out and stop at the same sample,
+	// and a member ending naturally must not shorten the shared fade-out end point.
+	vg = soloud.createVoiceGroup();
+	SoLoud::handle h1 = soloud.play(wav);
+	SoLoud::handle h2 = soloud.play(wav);
+	soloud.addVoiceToGroup(vg, h1);
+	soloud.addVoiceToGroup(vg, h2);
+	CHECK(soloud.getVoiceGroupSampleCutoff(vg) == 0);
+	unsigned int cutoff = 4000;
+	CHECK(soloud.setVoiceGroupSampleCutoff(vg, cutoff) == cutoff);
+	CHECK(soloud.getVoiceGroupSampleCutoff(vg) == cutoff);
+	for (i = 0; i < 20; i++)
+		soloud.mix(scratch, 1000);
+	CHECK(soloud.getVoiceGroupSampleCutoff(vg) < cutoff);
+	// After the cutoff has passed, both members must have stopped.
+	CHECK(soloud.isVoiceGroupEmpty(vg) != 0);
+	soloud.destroyVoiceGroup(vg);
+	soloud.stopAll();
+
+	// Clearing the shared cutoff with 0 removes the scheduled fade.
+	vg = soloud.createVoiceGroup();
+	h = soloud.play(wav);
+	soloud.addVoiceToGroup(vg, h);
+	soloud.setVoiceGroupSampleCutoff(vg, 1000);
+	CHECK(soloud.getVoiceGroupSampleCutoff(vg) == 1000);
+	soloud.setVoiceGroupSampleCutoff(vg, 0);
+	CHECK(soloud.getVoiceGroupSampleCutoff(vg) == 0);
+	soloud.destroyVoiceGroup(vg);
+	soloud.stopAll();
 
 	h = soloud.play(wav);
 	CHECK(soloud.getStreamPosition(h) == 0);

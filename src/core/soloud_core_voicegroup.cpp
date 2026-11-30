@@ -47,9 +47,11 @@ namespace SoLoud
 				}
 				mVoiceGroup[i][0] = 16;
 				mVoiceGroup[i][1] = 0;
+				mVoiceGroupSampleCutoff[i] = 0;
+				mVoiceGroupSampleCutoffLength[i] = 0;
 				unlockAudioMutex_internal();
 				return 0xfffff000 | i;
-			}		
+			}
 		}
 		if (mVoiceGroupCount == 4096)
 		{
@@ -57,30 +59,39 @@ namespace SoLoud
 			return 0;
 		}
 		unsigned int oldcount = mVoiceGroupCount;
-		if (mVoiceGroupCount == 0)
+		unsigned int newcount = (mVoiceGroupCount == 0) ? 8 : mVoiceGroupCount * 2;
+		unsigned int **vg = new unsigned int * [newcount];
+		double *cutoff = new double[newcount];
+		double *cutoffstart = new double[newcount];
+		if (vg == NULL || cutoff == NULL || cutoffstart == NULL)
 		{
-			mVoiceGroupCount = 4;
-		}
-		mVoiceGroupCount *= 2;
-		unsigned int **vg = new unsigned int * [mVoiceGroupCount];
-		if (vg == NULL)
-		{
-			mVoiceGroupCount = oldcount;
+			delete[] vg;
+			delete[] cutoff;
+			delete[] cutoffstart;
 			unlockAudioMutex_internal();
 			return 0;
 		}
 		for (i = 0; i < oldcount; i++)
 		{
 			vg[i] = mVoiceGroup[i];
+			cutoff[i] = mVoiceGroupSampleCutoff[i];
+			cutoffstart[i] = mVoiceGroupSampleCutoffLength[i];
 		}
 
-		for (; i < mVoiceGroupCount; i++)
+		for (; i < newcount; i++)
 		{
 			vg[i] = NULL;
+			cutoff[i] = 0;
+			cutoffstart[i] = 0;
 		}
 
 		delete[] mVoiceGroup;
+		delete[] mVoiceGroupSampleCutoff;
+		delete[] mVoiceGroupSampleCutoffLength;
 		mVoiceGroup = vg;
+		mVoiceGroupSampleCutoff = cutoff;
+		mVoiceGroupSampleCutoffLength = cutoffstart;
+		mVoiceGroupCount = newcount;
 		i = oldcount;
 		mVoiceGroup[i] = new unsigned int[17];
 		if (mVoiceGroup[i] == NULL)
@@ -94,16 +105,34 @@ namespace SoLoud
 		return 0xfffff000 | i;
 	}
 
-	// Destroy a voice group. 
+	// Destroy a voice group.
 	result Soloud::destroyVoiceGroup(handle aVoiceGroupHandle)
 	{
 		if (!isVoiceGroup(aVoiceGroupHandle))
 			return INVALID_PARAMETER;
 		int c = aVoiceGroupHandle & 0xfff;
-		
+
 		lockAudioMutex_internal();
+		// Destroying a group leaves its voices alone, so cancel any pending shared
+		// fade-out on the members: they continue playing to their own natural end.
+		if (mVoiceGroup[c] != NULL)
+		{
+			handle *h = mVoiceGroup[c] + 1;
+			while (*h)
+			{
+				int ch = getVoiceFromHandle_internal(*h);
+				if (ch != -1)
+				{
+					mVoice[ch]->mSampleCutoffRemaining = -1;
+					mVoice[ch]->mSampleCutoffLength = -1;
+				}
+				h++;
+			}
+		}
 		delete[] mVoiceGroup[c];
 		mVoiceGroup[c] = NULL;
+		mVoiceGroupSampleCutoff[c] = 0;
+		mVoiceGroupSampleCutoffLength[c] = 0;
 		unlockAudioMutex_internal();
 		return SO_NO_ERROR;
 	}
@@ -119,11 +148,20 @@ namespace SoLoud
 			return SO_NO_ERROR;
 
 		trimVoiceGroup_internal(aVoiceGroupHandle);
-		
+
 		int c = aVoiceGroupHandle & 0xfff;
 		unsigned int i;
 
 		lockAudioMutex_internal();
+
+		// A voice joining a group with an active shared cutoff inherits the group's
+		// fade-out end point, so it fades out together with the existing members.
+		int newvoice = getVoiceFromHandle_internal(aVoiceHandle);
+		if (newvoice != -1)
+		{
+			mVoice[newvoice]->mSampleCutoffRemaining = mVoiceGroupSampleCutoff[c];
+			mVoice[newvoice]->mSampleCutoffLength = mVoiceGroupSampleCutoffLength[c];
+		}
 
 		for (i = 1; i < mVoiceGroup[c][0]; i++)
 		{
@@ -257,6 +295,91 @@ namespace SoLoud
 		if (mVoiceGroup[c] == NULL)
 			return NULL;
 		return mVoiceGroup[c] + 1;
+	}
+
+	unsigned int Soloud::voiceGroupSampleCutoff_internal(handle aVoiceGroupHandle) const
+	{
+		if ((aVoiceGroupHandle & 0xfffff000) != 0xfffff000)
+			return 0;
+		unsigned int c = aVoiceGroupHandle & 0xfff;
+		if (c >= mVoiceGroupCount)
+			return 0;
+		if (mVoiceGroup[c] == NULL)
+			return 0;
+		if (mVoiceGroupSampleCutoff[c] <= 0)
+			return 0;
+		if (mVoiceGroupSampleCutoff[c] > 0xffffffffu)
+			return 0xffffffffu;
+		return (unsigned int)mVoiceGroupSampleCutoff[c];
+	}
+
+	unsigned int Soloud::setVoiceGroupSampleCutoff(handle aVoiceGroupHandle, unsigned int aSamples)
+	{
+		if (!isVoiceGroup(aVoiceGroupHandle))
+			return 0;
+		unsigned int c = aVoiceGroupHandle & 0xfff;
+
+		lockAudioMutex_internal();
+		if (mVoiceGroup[c] == NULL)
+		{
+			unlockAudioMutex_internal();
+			return 0;
+		}
+
+		// Store the shared cutoff on the group: aSamples until silence, with the fade
+		// spanning exactly that window. Members already playing are aligned to the same
+		// end point, and later joiners pick up the group's remaining time, so one member
+		// ending (or its slot being reused) cannot move the shared fade-out end point.
+		mVoiceGroupSampleCutoff[c] = (double)aSamples;
+		mVoiceGroupSampleCutoffLength[c] = (double)aSamples;
+		unlockAudioMutex_internal();
+
+		applyVoiceGroupSampleCutoff_internal(aVoiceGroupHandle);
+		return aSamples;
+	}
+
+	unsigned int Soloud::getVoiceGroupSampleCutoff(handle aVoiceGroupHandle)
+	{
+		lockAudioMutex_internal();
+		unsigned int v = voiceGroupSampleCutoff_internal(aVoiceGroupHandle);
+		unlockAudioMutex_internal();
+		return v;
+	}
+
+	// Copy the group's shared cutoff state onto every member voice. Called with the
+	// audio mutex unlocked; takes the mutex itself.
+	void Soloud::applyVoiceGroupSampleCutoff_internal(handle aVoiceGroupHandle)
+	{
+		lockAudioMutex_internal();
+		unsigned int c = aVoiceGroupHandle & 0xfff;
+		double remaining;
+		double length;
+		if (c < mVoiceGroupCount && mVoiceGroup[c] != NULL && mVoiceGroupSampleCutoff[c] > 0)
+		{
+			remaining = mVoiceGroupSampleCutoff[c];
+			length = mVoiceGroupSampleCutoffLength[c];
+		}
+		else
+		{
+			remaining = -1;
+			length = -1;
+		}
+
+		handle *h = voiceGroupHandleToArray_internal(aVoiceGroupHandle);
+		if (h != NULL)
+		{
+			while (*h)
+			{
+				int ch = getVoiceFromHandle_internal(*h);
+				if (ch != -1)
+				{
+					mVoice[ch]->mSampleCutoffRemaining = remaining;
+					mVoice[ch]->mSampleCutoffLength = length;
+				}
+				h++;
+			}
+		}
+		unlockAudioMutex_internal();
 	}
 
 }

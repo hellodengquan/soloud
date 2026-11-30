@@ -418,6 +418,18 @@ namespace SoLoud
 		// Is this voice group empty?
 		bool isVoiceGroupEmpty(handle aVoiceGroupHandle);
 
+		// Set a shared sample cutoff point for a voice group. All members of the group
+		// share the same cutoff; every member fades out and is stopped at the same
+		// output sample. The fade-out end point is stored on the group rather than on
+		// the individual voices, so members that end naturally or whose voice slot is
+		// reused before the cutoff do not shorten the fade-out of the remaining members.
+		// aSamples is measured from the start of the next output buffer. Returns the
+		// number of samples set, or 0 if the group handle is invalid.
+		unsigned int setVoiceGroupSampleCutoff(handle aVoiceGroupHandle, unsigned int aSamples);
+		// Get the number of samples remaining until the shared cutoff of a voice group.
+		// Returns 0 if no cutoff is set or the handle is invalid.
+		unsigned int getVoiceGroupSampleCutoff(handle aVoiceGroupHandle);
+
 		// Perform 3d audio parameter update
 		void update3dAudio();
 
@@ -496,6 +508,15 @@ namespace SoLoud
 		void trimVoiceGroup_internal(handle aVoiceGroupHandle);
 		// Get pointer to the zero-terminated array of voice handles in a voice group
 		handle * voiceGroupHandleToArray_internal(handle aVoiceGroupHandle) const;
+		// Get the shared sample cutoff set for a voice group, or 0 if none.
+		unsigned int voiceGroupSampleCutoff_internal(handle aVoiceGroupHandle) const;
+		// Copy the group's shared cutoff fade window onto every current member voice.
+		void applyVoiceGroupSampleCutoff_internal(handle aVoiceGroupHandle);
+		// Evaluate a voice's shared-cutoff fade for a block of output samples. Applies
+		// the per-sample gain ramp in place to the mixed voice data (aScratch) and
+		// advances the voice's fade countdown. Returns the number of samples the voice
+		// should still contribute (which may be less than aSamples at the very end).
+		unsigned int applyVoiceSampleCutoff_internal(AudioSourceInstance *aVoice, float *aScratch, unsigned int aBufferSize, unsigned int aSamples, unsigned int aChannels);
 
 		// Lock audio thread mutex.
 		void lockAudioMutex_internal();
@@ -581,6 +602,14 @@ namespace SoLoud
 
 		// For each voice group, first int is number of ints alocated.
 		unsigned int **mVoiceGroup;
+		// For each voice group, the shared sample cutoff: the number of output samples
+		// remaining until the shared fade-out reaches silence (zero means no cutoff),
+		// and the length of the shared fade-out in output samples. Counted down as the
+		// engine mixes, and kept parallel to mVoiceGroup so the deadline outlives the
+		// individual members (and their potentially recycled voice slots) until it is
+		// reached or the group is destroyed.
+		double *mVoiceGroupSampleCutoff;
+		double *mVoiceGroupSampleCutoffLength;
 		unsigned int mVoiceGroupCount;
 
 		// List of currently active voices

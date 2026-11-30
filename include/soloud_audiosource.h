@@ -165,6 +165,16 @@ namespace SoLoud
 		Fader mPauseScheduler;
 		// Fader used to schedule stopping of the stream
 		Fader mStopScheduler;
+		// Shared sample-cutoff fade state, captured from the voice group this voice
+		// belongs to. mSampleCutoffRemaining counts down in output samples as the
+		// voice renders and mSampleCutoffLength is the full fade window, so the gain
+		// ramp is a function of how much the voice has rendered. Members render the
+		// same number of samples per mix pass, so they reach silence together even on
+		// different buses. Capturing it per instance means the fade-out end point
+		// survives other members ending naturally and their slots being reused.
+		// A negative remaining means no shared cutoff applies to this voice.
+		double mSampleCutoffRemaining;
+		double mSampleCutoffLength;
 		// Affected by some fader
 		int mActiveFader;
 		// Current channel volumes, used to ramp the volume changes to avoid clicks

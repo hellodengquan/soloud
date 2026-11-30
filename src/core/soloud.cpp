@@ -149,6 +149,8 @@ namespace SoLoud
 			mVoice[i] = 0;
 		}
 		mVoiceGroup = 0;
+		mVoiceGroupSampleCutoff = 0;
+		mVoiceGroupSampleCutoffLength = 0;
 		mVoiceGroupCount = 0;
 
 		m3dPosition[0] = 0;
@@ -185,6 +187,8 @@ namespace SoLoud
 		for (i = 0; i < mVoiceGroupCount; i++)
 			delete[] mVoiceGroup[i];
 		delete[] mVoiceGroup;
+		delete[] mVoiceGroupSampleCutoff;
+		delete[] mVoiceGroupSampleCutoffLength;
 		delete[] mResampleData;
 		delete[] mResampleDataOwner;
 	}
@@ -1599,6 +1603,58 @@ namespace SoLoud
 			aVoice->mCurrentChannelVolume[k] = pand[k];
 	}
 
+	// Apply a voice's shared-cutoff fade to its freshly rendered block. The gain ramps
+	// linearly from 1 down to 0 across the fade window and is measured in the voice's
+	// own output samples, so all members of a group reach silence at the same output
+	// sample regardless of the bus they play on. When the voice's fade window is
+	// exhausted the remaining samples are zeroed. Returns the number of audible samples
+	// in the block (possibly less than aSamples on the block that reaches the cutoff).
+	unsigned int Soloud::applyVoiceSampleCutoff_internal(AudioSourceInstance *aVoice, float *aScratch, unsigned int aBufferSize, unsigned int aSamples, unsigned int aChannels)
+	{
+		if (aVoice->mSampleCutoffLength <= 0)
+			return aSamples;
+
+		unsigned int k, c;
+		// Number of samples in this block that are still before the cutoff.
+		unsigned int audible = aSamples;
+		if (aVoice->mSampleCutoffRemaining < (double)audible)
+		{
+			audible = (aVoice->mSampleCutoffRemaining > 0) ? (unsigned int)aVoice->mSampleCutoffRemaining : 0;
+		}
+
+		// mSampleCutoffRemaining is how many samples are left until silence and
+		// mSampleCutoffLength is the total fade length. Fade the remaining samples so
+		// the gain reaches exactly zero on the very last sample before silence.
+		double remaining = aVoice->mSampleCutoffRemaining;
+		double length = aVoice->mSampleCutoffLength;
+		double denom = (length > 1.0) ? (length - 1.0) : 1.0;
+
+		for (k = 0; k < audible; k++)
+		{
+			double gain = (remaining - 1.0) / denom;
+			if (gain < 0) gain = 0;
+			if (gain > 1) gain = 1;
+			for (c = 0; c < aChannels && c < aVoice->mChannels; c++)
+			{
+				aScratch[k + c * aBufferSize] *= (float)gain;
+			}
+			remaining -= 1.0;
+		}
+		// Zero the samples past the cutoff so no stale data leaks through.
+		for (k = audible; k < aSamples; k++)
+		{
+			for (c = 0; c < aChannels && c < aVoice->mChannels; c++)
+			{
+				aScratch[k + c * aBufferSize] = 0;
+			}
+		}
+		aVoice->mSampleCutoffRemaining -= (double)audible;
+		if (aVoice->mSampleCutoffRemaining < 0)
+			aVoice->mSampleCutoffRemaining = 0;
+
+		return audible;
+	}
+
 	void Soloud::mixBus_internal(float *aBuffer, unsigned int aSamplesToRead, unsigned int aBufferSize, float *aScratch, unsigned int aBus, float aSamplerate, unsigned int aChannels, unsigned int aResampler)
 	{
 		unsigned int i, j;
@@ -1611,7 +1667,7 @@ namespace SoLoud
 			}
 		}
 
-		// Accumulate sound sources		
+		// Accumulate sound sources
 		for (i = 0; i < mActiveVoiceCount; i++)
 		{
 			AudioSourceInstance *voice = mVoice[mActiveVoice[i]];
@@ -1790,11 +1846,19 @@ namespace SoLoud
 					voice->mSrcOffset += writesamples * step_fixed;
 				}
 				
+				// Apply the shared voice-group fade (if any) to the freshly rendered block.
+				unsigned int cutoffAudible = applyVoiceSampleCutoff_internal(voice, aScratch, aBufferSize, aSamplesToRead, aChannels);
+
 				// Handle panning and channel expansion (and/or shrinking)
 				panAndExpand(voice, aBuffer, aSamplesToRead, aBufferSize, aScratch, aChannels);
 
 				// clear voice if the sound is over
 				if (!(voice->mFlags & (AudioSourceInstance::LOOPING | AudioSourceInstance::DISABLE_AUTOSTOP)) && voice->hasEnded())
+				{
+					stopVoice_internal(mActiveVoice[i]);
+				}
+				// Also clear the voice once its shared group cutoff has been reached.
+				else if (voice->mSampleCutoffLength > 0 && (cutoffAudible < aSamplesToRead || (int)voice->mSampleCutoffRemaining == 0))
 				{
 					stopVoice_internal(mActiveVoice[i]);
 				}
@@ -1902,8 +1966,24 @@ namespace SoLoud
 					voice->mSrcOffset += writesamples * step_fixed;
 				}
 
+				// Keep the shared group cutoff moving even for inaudible voices; there
+				// is no audio to fade here, but the voice must still stop at the cutoff.
+				unsigned int cutoffAudible = aSamplesToRead;
+				if (voice->mSampleCutoffLength > 0)
+				{
+					if (voice->mSampleCutoffRemaining < (double)aSamplesToRead)
+						cutoffAudible = (voice->mSampleCutoffRemaining > 0) ? (unsigned int)voice->mSampleCutoffRemaining : 0;
+					voice->mSampleCutoffRemaining -= (double)cutoffAudible;
+					if (voice->mSampleCutoffRemaining < 0)
+						voice->mSampleCutoffRemaining = 0;
+				}
+
 				// clear voice if the sound is over
 				if (!(voice->mFlags & (AudioSourceInstance::LOOPING | AudioSourceInstance::DISABLE_AUTOSTOP)) && voice->hasEnded())
+				{
+					stopVoice_internal(mActiveVoice[i]);
+				}
+				else if (voice->mSampleCutoffLength > 0 && (cutoffAudible < aSamplesToRead || (int)voice->mSampleCutoffRemaining == 0))
 				{
 					stopVoice_internal(mActiveVoice[i]);
 				}
@@ -2194,6 +2274,23 @@ namespace SoLoud
 			calcActiveVoices_internal();
 	
 		mixBus_internal(mOutputScratch.mData, aSamples, aStride, mScratch.mData, 0, (float)mSamplerate, mChannels, mResampler);
+
+		// Advance the per-group shared cutoff countdowns in step with the output. The
+		// members keep their own copies, which they decrement as they render; keeping
+		// the group countdown current lets a member that joins later pick up the same
+		// remaining time and still reach silence together with the rest.
+		{
+			unsigned int g;
+			for (g = 0; g < mVoiceGroupCount; g++)
+			{
+				if (mVoiceGroup[g] != NULL && mVoiceGroupSampleCutoff[g] > 0)
+				{
+					mVoiceGroupSampleCutoff[g] -= (double)aSamples;
+					if (mVoiceGroupSampleCutoff[g] < 0)
+						mVoiceGroupSampleCutoff[g] = 0;
+				}
+			}
+		}
 
 		for (i = 0; i < FILTERS_PER_STREAM; i++)
 		{

@@ -91,6 +91,8 @@ EXPORTS
 	Soloud_addVoiceToGroup
 	Soloud_isVoiceGroup
 	Soloud_isVoiceGroupEmpty
+	Soloud_setVoiceGroupSampleCutoff
+	Soloud_getVoiceGroupSampleCutoff
 	Soloud_update3dAudio
 	Soloud_set3dSoundSpeed
 	Soloud_get3dSoundSpeed
