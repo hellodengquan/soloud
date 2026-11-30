@@ -37,10 +37,13 @@ distribution.
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <math.h>
+#include <vector>
 
 #include "soloud.h"
 #include "soloud_bassboostfilter.h"
 #include "soloud_biquadresonantfilter.h"
+#include "soloud_bus.h"
 #include "soloud_dcremovalfilter.h"
 #include "soloud_echofilter.h"
 #include "soloud_flangerfilter.h"
@@ -582,8 +585,517 @@ public:
 	}
 };
 
+// Mixer integration test: two signals meeting on the same parent bus.
+//
+// One signal plays directly on the parent bus; the other plays through a child
+// bus that has a different channel count than the parent and the root output.
+// The tests read individual channel samples so they can attribute every
+// contribution to a specific path. This means a mixer bug that swaps or
+// rescales a path is caught even when the two paths happen to cancel on the
+// summed level.
+//
+// Soloud.play
+// Soloud.mix
+// Soloud.fadeVolume
+// Soloud.setPostClipScaler
+// Bus.play
+// Bus.setChannels
+
+// Pan weights used by Soloud::setVoicePan_internal for a stereo target:
+// channel volume = cos/sin((pan+1)*pi/4).
+static double mixerPanL(double aPan)
+{
+	return cos((aPan + 1) * M_PI / 4);
+}
+
+static double mixerPanR(double aPan)
+{
+	return sin((aPan + 1) * M_PI / 4);
+}
+
+// cos(pi/4): weight of one 2-channel pan pair when pan is centered. A parent
+// bus played with default pan on a 2-channel root gets this on both channels.
+static const double MIXER_SQRT1_2 = 0.70710678118654752440;
+
+// Load a mono wave that is silent except for [aBegin, aEnd).
+static void mixerLoadWindow(SoLoud::Wav &aWav, unsigned int aFrames,
+	unsigned int aBegin, unsigned int aEnd, float aAmp)
+{
+	std::vector<float> data(aFrames, 0.0f);
+	unsigned int i;
+	for (i = aBegin; i < aEnd && i < aFrames; i++)
+		data[i] = aAmp;
+	aWav.loadRawWave(data.data(), aFrames, 44100.0f, 1, true, false);
+	aWav.setLooping(false);
+}
+
+// Load a mono wave with rectangular pulses of aLength samples, starting at
+// aFirst and repeating every aPeriod samples.
+static void mixerLoadPulses(SoLoud::Wav &aWav, unsigned int aFrames,
+	unsigned int aFirst, unsigned int aPeriod, unsigned int aLength, float aAmp)
+{
+	std::vector<float> data(aFrames, 0.0f);
+	unsigned int i, k;
+	for (i = aFirst; i < aFrames; i += aPeriod)
+		for (k = 0; k < aLength && i + k < aFrames; k++)
+			data[i + k] = aAmp;
+	aWav.loadRawWave(data.data(), aFrames, 44100.0f, 1, true, false);
+	aWav.setLooping(false);
+}
+
+// Per-channel content of a mono source expanded into a child bus with
+// aChannels channels, before that bus is expanded into its parent. Mirrors
+// the 1->N cases of Soloud::panAndExpand for a pan-ramped voice at unity
+// volume; the steady-state values are what the tests measure.
+static void mixerBusSourceChannels(unsigned int aChannels, double aAmp,
+	double aPan, double aOut[8])
+{
+	int i;
+	for (i = 0; i < 8; i++)
+		aOut[i] = 0;
+	double l = mixerPanL(aPan);
+	double r = mixerPanR(aPan);
+	switch (aChannels)
+	{
+	case 1:
+		aOut[0] = aAmp * l;
+		break;
+	case 2:
+		aOut[0] = aAmp * l;
+		aOut[1] = aAmp * r;
+		break;
+	case 4:
+		aOut[0] = aAmp * l;
+		aOut[1] = aAmp * r;
+		aOut[2] = aAmp;
+		aOut[3] = aAmp;
+		break;
+	case 6:
+		aOut[0] = aAmp * l;
+		aOut[1] = aAmp * r;
+		aOut[2] = aOut[3] = aOut[4] = aOut[5] = aAmp;
+		break;
+	case 8:
+		aOut[0] = aAmp * l;
+		aOut[1] = aAmp * r;
+		aOut[2] = aOut[3] = aOut[4] = aOut[5] = aOut[6] = aOut[7] = aAmp;
+		break;
+	}
+}
+
+// Downmix a child bus with aChannels channels into its 2-channel parent.
+// Mirrors the N->2 cases of Soloud::panAndExpand.
+static void mixerBusDownTo2(unsigned int aChannels, const double aIn[8],
+	double &aL, double &aR)
+{
+	switch (aChannels)
+	{
+	case 1:
+		aL = aIn[0];
+		aR = aIn[0];
+		break;
+	case 2:
+		aL = aIn[0];
+		aR = aIn[1];
+		break;
+	case 4:
+		aL = 0.5 * (aIn[0] + aIn[2]);
+		aR = 0.5 * (aIn[1] + aIn[3]);
+		break;
+	case 6:
+		aL = 0.3 * (aIn[0] + aIn[2] + aIn[3] + aIn[4]);
+		aR = 0.3 * (aIn[1] + aIn[2] + aIn[3] + aIn[5]);
+		break;
+	case 8:
+		aL = 0.2 * (aIn[0] + aIn[2] + aIn[3] + aIn[4] + aIn[6]);
+		aR = 0.2 * (aIn[1] + aIn[2] + aIn[3] + aIn[5] + aIn[7]);
+		break;
+	}
+}
+
+// Expected steady root output of the direct path: source -> 2-channel parent
+// (pan weights) -> 2-channel root at default pan.
+static void mixerExpectDirect(double aAmp, double aVol, double aPan,
+	double &aL, double &aR)
+{
+	aL = MIXER_SQRT1_2 * aAmp * aVol * mixerPanL(aPan);
+	aR = MIXER_SQRT1_2 * aAmp * aVol * mixerPanR(aPan);
+}
+
+// Expected steady root output of the child-bus path: source -> child bus ->
+// parent bus (bus voice volume/pan) -> root at default pan.
+static void mixerExpectChild(unsigned int aChannels, double aAmp, double aVol,
+	double aPan, double aBusVol, double aBusPan, double &aL, double &aR)
+{
+	double c[8];
+	mixerBusSourceChannels(aChannels, aAmp * aVol, aPan, c);
+	double pl, pr;
+	mixerBusDownTo2(aChannels, c, pl, pr);
+	aL = MIXER_SQRT1_2 * pl * aBusVol * mixerPanL(aBusPan);
+	aR = MIXER_SQRT1_2 * pr * aBusVol * mixerPanR(aBusPan);
+}
+
+// Index of the largest-|sample| on aChannel in [aFrom, aTo); returns -1 if the
+// window holds a pure zero. aValue gets the signed sample.
+static int mixerPeak(const std::vector<float> &aBuf, unsigned int aFrames,
+	unsigned int aChannel, unsigned int aFrom, unsigned int aTo, float &aValue)
+{
+	int best = -1;
+	float bestAbs = 0.0f;
+	unsigned int i;
+	for (i = aFrom; i < aTo && i < aFrames; i++)
+	{
+		float v = aBuf[2 * i + aChannel];
+		if (fabsf(v) > bestAbs)
+		{
+			bestAbs = fabsf(v);
+			best = (int)i;
+		}
+	}
+	aValue = best >= 0 ? aBuf[2 * best + aChannel] : 0.0f;
+	return best;
+}
+
+// Run the three mixer bus-path scenarios described above.
+void testMixBusPaths()
+{
+	int childCounts[5] = { 1, 2, 4, 6, 8 };
+	int ci;
+
+	// Part 1: gain and pan of each path, read per channel.
+	//
+	// Both paths are time-multiplexed: the direct voice is audible only in one
+	// window and the child source only in another, so each window isolates one
+	// path on each output channel. The two paths use different amplitudes,
+	// volumes and pans, and the child bus uses every legal channel count.
+	for (ci = 0; ci < 5; ci++)
+	{
+		unsigned int childChannels = (unsigned int)childCounts[ci];
+		double dAmp = 0.55, dVol = 0.70, dPan = -0.42;
+		double cAmp = 0.45, cVol = 0.80, cPan = 0.33;
+		double bVol = 0.90, bPan = -0.61;
+		const unsigned int frames = 6144;
+		std::vector<float> buf(2 * frames, 0.0f);
+
+		SoLoud::Soloud soloud;
+		SoLoud::Bus parent, child;
+		SoLoud::Wav direct, throughChild;
+		SoLoud::result res = soloud.init(0, SoLoud::Soloud::NULLDRIVER, 44100);
+		CHECK_RES(res);
+		soloud.setPostClipScaler(1.0f);
+		res = child.setChannels(childChannels);
+		CHECK_RES(res);
+
+		mixerLoadWindow(direct, frames, 512, 2560, (float)dAmp);
+		mixerLoadWindow(throughChild, frames, 3072, 5120, (float)cAmp);
+
+		soloud.play(parent, 1.0f, 0.0f);
+		parent.play(direct, (float)dVol, (float)dPan);
+		parent.play(child, (float)bVol, (float)bPan);
+		child.play(throughChild, (float)cVol, (float)cPan);
+
+		unsigned int done = 0;
+		while (done < frames)
+		{
+			unsigned int n = 512;
+			if (done + n > frames)
+				n = frames - done;
+			soloud.mix(buf.data() + 2 * done, n);
+			done += n;
+		}
+		soloud.deinit();
+
+		unsigned int fd = 1500; // inside the direct window
+		unsigned int fc = 4000; // inside the child window
+
+		double eDL, eDR, eCL, eCR;
+		mixerExpectDirect(dAmp, dVol, dPan, eDL, eDR);
+		mixerExpectChild(childChannels, cAmp, cVol, cPan, bVol, bPan, eCL, eCR);
+
+		double tol = 1e-5;
+		CHECK(fabs(buf[2 * fd] - eDL) < tol);
+		CHECK(fabs(buf[2 * fd + 1] - eDR) < tol);
+		CHECK(fabs(buf[2 * fc] - eCL) < tol);
+		CHECK(fabs(buf[2 * fc + 1] - eCR) < tol);
+
+		// The two paths must be distinguishable on at least one channel, and
+		// the silent gap must stay silent. Both guard against a mixer that
+		// smears or swaps path contributions.
+		CHECK(fabs(buf[2 * fd] - buf[2 * fc]) > 0.01 ||
+			fabs(buf[2 * fd + 1] - buf[2 * fc + 1]) > 0.01);
+		CHECK(fabs(buf[2 * 100]) < 1e-6 && fabs(buf[2 * 100 + 1]) < 1e-6);
+	}
+
+	// Part 2: two paths that cancel on the summed level must each be correct.
+	//
+	// Both paths are centered and carry equal magnitude with opposite sign, so
+	// the parent bus output sums to zero on both channels. A test that only
+	// looked at the sum would accept a mixer that dropped either path, or
+	// inverted both. Running each path alone pins down both contributions and
+	// also checks that the mixer is linear.
+	{
+		const unsigned int frames = 6144;
+		const unsigned int f = 3000; // inside the audible window
+		// Direct: mono amp 0.5, vol 0.8, pan 0 -> 0.7071*0.5*0.8*0.7071 = 0.2 per channel.
+		double expected = MIXER_SQRT1_2 * 0.5 * 0.8 * MIXER_SQRT1_2;
+		// Child: mono amp 0.5*sqrt2, vol 0.8, center inside a 2-channel bus, bus
+		// voice at vol 1, pan 0 and opposite sign -> -0.2 per channel.
+		double childAmp = -0.5 * 1.4142135623730951;
+
+		std::vector<float> combined(2 * frames, 0.0f);
+		std::vector<float> directOnly(2 * frames, 0.0f);
+		std::vector<float> childOnly(2 * frames, 0.0f);
+
+		int which;
+		for (which = 0; which < 3; which++)
+		{
+			SoLoud::Soloud soloud;
+			SoLoud::Bus parent, child;
+			SoLoud::Wav direct, throughChild;
+			SoLoud::result res = soloud.init(0, SoLoud::Soloud::NULLDRIVER, 44100);
+			CHECK_RES(res);
+			soloud.setPostClipScaler(1.0f);
+			res = child.setChannels(2);
+			CHECK_RES(res);
+
+			mixerLoadWindow(direct, frames, 512, 5120, 0.5f);
+			mixerLoadWindow(throughChild, frames, 512, 5120, (float)childAmp);
+
+			soloud.play(parent, 1.0f, 0.0f);
+			if (which != 1)
+				parent.play(direct, 0.8f, 0.0f);
+			if (which != 0)
+			{
+				parent.play(child, 1.0f, 0.0f);
+				child.play(throughChild, 0.8f, 0.0f);
+			}
+
+			std::vector<float> *dst = (which == 2) ? &combined : (which == 0 ? &directOnly : &childOnly);
+			unsigned int done = 0;
+			while (done < frames)
+			{
+				unsigned int n = 512;
+				if (done + n > frames)
+					n = frames - done;
+				soloud.mix(dst->data() + 2 * done, n);
+				done += n;
+			}
+			soloud.deinit();
+		}
+
+		CHECK(fabs(combined[2 * f]) < 1e-6);
+		CHECK(fabs(combined[2 * f + 1]) < 1e-6);
+		CHECK(fabs(directOnly[2 * f] - expected) < 1e-5);
+		CHECK(fabs(directOnly[2 * f + 1] - expected) < 1e-5);
+		CHECK(fabs(childOnly[2 * f] + expected) < 1e-5);
+		CHECK(fabs(childOnly[2 * f + 1] + expected) < 1e-5);
+		CHECK(fabs(combined[2 * f] - (directOnly[2 * f] + childOnly[2 * f])) < 1e-6);
+		CHECK(fabs(combined[2 * f + 1] - (directOnly[2 * f + 1] + childOnly[2 * f + 1])) < 1e-6);
+	}
+
+	// Part 3: fading the child bus volume mid-play, and changing the offline
+	// read chunk boundaries.
+	//
+	// Direct: mono pulse train at a fixed offset, hard left.
+	// Child : mono pulse train at a different, fixed offset, hard right, played
+	//         through a 1-channel bus (a different channel count from the
+	//         2-channel parent and root).
+	// The child bus voice volume is faded mid-stream. For every chunk size the
+	// direct pulses must keep their exact gain and sample position, the child
+	// pulses must keep their sample positions, and the two paths must keep the
+	// same relative offset. After the fade settles, the child gain must be the
+	// faded gain. This catches a mixer whose fade or block bookkeeping shifts
+	// the two paths relative to each other.
+	{
+		const unsigned int pulsePeriod = 4096;
+		const unsigned int pulseLength = 8;
+		const unsigned int firstDirect = 300;
+		const unsigned int firstChild = 1300;
+		const unsigned int fadeFrame = 8192;
+		const double fadeTime = 16384.0 / 44100.0;
+		const float fadeTo = 0.25f;
+		const unsigned int fadeSamples = 16384;
+		const unsigned int frames = fadeFrame + fadeSamples + 8 * pulsePeriod + 4096;
+
+		// Direct: amp 0.8, vol 0.9, pan -1 -> left-only. On the 2-channel parent
+		// that is 0.8*0.9=0.72 on the left pan weight, times sqrt(1/2) into root.
+		double directGain = MIXER_SQRT1_2 * 0.8 * 0.9;
+		// Child source: amp 0.7, vol 0.85, center in a 1-channel bus -> content
+		// 0.7*0.85*0.7071; bus voice hard right -> right channel; root factor sqrt(1/2).
+		double childGain = 0.7 * 0.85 * MIXER_SQRT1_2 * MIXER_SQRT1_2;
+		double fadedGain = childGain * fadeTo;
+
+		unsigned int blocks[11] = { 1, 2, 3, 5, 17, 64, 256, 512, 1024, 2048, 4096 };
+		int nb = 11;
+
+		// Reference impulse layout, taken from the first (finest) chunk size and
+		// shared by all others.
+		std::vector<int> refDirectPos;
+		std::vector<int> refChildPos;
+		int refLag = -1;
+		int refLastFull = -1;
+		int refFirstAtt = -1;
+
+		int kb;
+		for (kb = 0; kb < nb; kb++)
+		{
+			unsigned int block = blocks[kb];
+			std::vector<float> fadeOut(2 * frames, 0.0f);
+			std::vector<float> steadyOut(2 * frames, 0.0f);
+
+			int run;
+			for (run = 0; run < 2; run++)
+			{
+				bool doFade = (run == 1);
+				SoLoud::Soloud soloud;
+				SoLoud::Bus parent, child;
+				SoLoud::Wav direct, throughChild;
+				SoLoud::result res = soloud.init(0, SoLoud::Soloud::NULLDRIVER, 44100);
+				CHECK_RES(res);
+				soloud.setPostClipScaler(1.0f);
+				res = child.setChannels(1);
+				CHECK_RES(res);
+
+				mixerLoadPulses(direct, frames + 8192, firstDirect, pulsePeriod, pulseLength, 0.8f);
+				mixerLoadPulses(throughChild, frames + 8192, firstChild, pulsePeriod, pulseLength, 0.7f);
+
+				soloud.play(parent, 1.0f, 0.0f);
+				parent.play(direct, 0.9f, -1.0f);
+				SoLoud::handle busHandle = parent.play(child, 1.0f, 1.0f);
+				child.play(throughChild, 0.85f, 0.0f);
+
+				std::vector<float> *dst = doFade ? &fadeOut : &steadyOut;
+				unsigned int done = 0;
+				bool faded = false;
+				while (done < frames)
+				{
+					unsigned int n = block;
+					// End the read that straddles the fade frame exactly at the
+					// fade frame, so the fade is issued at the same absolute
+					// sample for every chunk size. Only the reads after that
+					// point differ between the runs.
+					if (!faded && done < fadeFrame && done + n > fadeFrame)
+						n = fadeFrame - done;
+					if (!faded && done == fadeFrame)
+					{
+						if (doFade)
+							soloud.fadeVolume(busHandle, fadeTo, fadeTime);
+						faded = true;
+					}
+					if (done + n > frames)
+						n = frames - done;
+					soloud.mix(dst->data() + 2 * done, n);
+					done += n;
+				}
+				soloud.deinit();
+			}
+
+			// Direct path: bit-identical with and without the child-bus fade.
+			// Fading a child bus must not perturb the signal that plays directly
+			// on the parent. (The direct pulse gains themselves are checked
+			// below, since the direct signal is a pulse train, not DC.)
+			double maxFadeDelta = 0.0;
+			unsigned int i;
+			for (i = 0; i < frames; i++)
+			{
+				double d = fabs(fadeOut[2 * i] - steadyOut[2 * i]);
+				if (d > maxFadeDelta) maxFadeDelta = d;
+			}
+			CHECK(maxFadeDelta < 1e-6);
+
+			// Direct impulses: same sample positions and full gain on every run.
+			bool posOk = true;
+			unsigned int pos;
+			int index = 0;
+			for (pos = firstDirect; pos + pulseLength < frames; pos += pulsePeriod, index++)
+			{
+				float vSteady, vFade;
+				int pSteady = mixerPeak(steadyOut, frames, 0, pos, pos + pulsePeriod, vSteady);
+				int pFade = mixerPeak(fadeOut, frames, 0, pos, pos + pulsePeriod, vFade);
+				if (fabsf(vFade - (float)directGain) > 1e-6f)
+					posOk = false;
+				if (index >= (int)refDirectPos.size())
+					refDirectPos.push_back(pSteady);
+				else if (refDirectPos[index] != pSteady || pFade != pSteady)
+					posOk = false;
+			}
+
+			// Child impulses: same sample positions on every run, full gain before
+			// the fade and faded gain once the fade has definitely completed for
+			// this chunk size. The direct<->child offset must stay constant, and
+			// the set of child pulses the fade touches must not depend on the
+			// chunk boundaries.
+			index = 0;
+			int lastFullIndex = -1;
+			int firstAttenuatedIndex = -1;
+			{
+				bool mono = true;
+				float prev = 1e9f;
+				for (pos = firstChild; pos + pulseLength < frames; pos += pulsePeriod, index++)
+				{
+					float vSteady, vFade;
+					int pSteady = mixerPeak(steadyOut, frames, 1, pos, pos + pulsePeriod, vSteady);
+					int pFade = mixerPeak(fadeOut, frames, 1, pos, pos + pulsePeriod, vFade);
+					if (index >= (int)refChildPos.size())
+						refChildPos.push_back(pSteady);
+					else if (refChildPos[index] != pSteady || pFade != pSteady)
+						posOk = false;
+
+					if (index == 0)
+					{
+						int thisLag = pSteady - refDirectPos[0];
+						if (refLag < 0)
+							refLag = thisLag;
+						else if (thisLag != refLag)
+							posOk = false;
+					}
+
+					if (pos + pulseLength <= fadeFrame)
+					{
+						if (fabsf(vFade - (float)childGain) > 1e-6f)
+							posOk = false;
+					}
+					if (pos >= fadeFrame + fadeSamples + block + pulseLength)
+					{
+						if (fabsf(vFade - (float)fadedGain) > 1e-6f)
+							posOk = false;
+					}
+
+					// Classify this child pulse as still at full gain or already
+					// fading. The boundary between the two must land on the same
+					// pulse index regardless of chunk size.
+					if (fabsf(vFade - (float)childGain) < 1e-4f)
+						lastFullIndex = index;
+					else if (firstAttenuatedIndex < 0)
+						firstAttenuatedIndex = index;
+
+					// The child envelope never rises during the fade.
+					if (vFade > prev + 1e-4f)
+						mono = false;
+					prev = vFade;
+				}
+				CHECK(mono);
+			}
+			CHECK(posOk);
+
+			// Record (first chunk size) and verify (all others) where the fade
+			// starts to bite in pulse-index space.
+			if (kb == 0)
+			{
+				refLastFull = lastFullIndex;
+				refFirstAtt = firstAttenuatedIndex;
+			}
+			else
+			{
+				CHECK(lastFullIndex == refLastFull);
+				CHECK(firstAttenuatedIndex == refFirstAtt);
+			}
+		}
+	}
+}
+
 // Test various 3d functions
-// 
+//
 // Soloud.play3d
 // Soloud.play3dClocked
 // Bus.play3d
@@ -1553,6 +2065,7 @@ int main(int parc, char ** pars)
 	testGetters();
 	testVis();
 	testPlay();
+	testMixBusPaths();
 	test3d();
 	testFilters();
 	testCore();
