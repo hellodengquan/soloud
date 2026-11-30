@@ -153,4 +153,194 @@ namespace SoLoud
 		FOR_ALL_VOICES_POST
 	}
 
+	void Soloud::recordFilterParameterHistory_internal(FilterInstance **aFilter, time aStreamTime)
+	{
+		unsigned int i;
+		for (i = 0; i < FILTERS_PER_STREAM; i++)
+		{
+			if (aFilter[i])
+			{
+				aFilter[i]->recordParameterHistory(aStreamTime);
+			}
+		}
+	}
+
+	void Soloud::setFilterParameterHistoryRecording(handle aVoiceHandle, bool aEnable)
+	{
+		if (aVoiceHandle == 0)
+		{
+			lockAudioMutex_internal();
+			unsigned int i;
+			for (i = 0; i < FILTERS_PER_STREAM; i++)
+			{
+				if (mFilterInstance[i])
+				{
+					mFilterInstance[i]->setParameterHistoryRecording(aEnable);
+				}
+			}
+			unlockAudioMutex_internal();
+			return;
+		}
+
+		FOR_ALL_VOICES_PRE
+		{
+			unsigned int i;
+			for (i = 0; i < FILTERS_PER_STREAM; i++)
+			{
+				if (mVoice[ch] && mVoice[ch]->mFilter[i])
+				{
+					mVoice[ch]->mFilter[i]->setParameterHistoryRecording(aEnable);
+				}
+			}
+		}
+		FOR_ALL_VOICES_POST
+	}
+
+	bool Soloud::getFilterParameterHistoryRecording(handle aVoiceHandle, unsigned int aFilterId)
+	{
+		bool ret = false;
+		if (aFilterId >= FILTERS_PER_STREAM)
+			return ret;
+
+		if (aVoiceHandle == 0)
+		{
+			lockAudioMutex_internal();
+			if (mFilterInstance[aFilterId])
+			{
+				ret = mFilterInstance[aFilterId]->isParameterHistoryRecording();
+			}
+			unlockAudioMutex_internal();
+			return ret;
+		}
+
+		int ch = getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch == -1)
+		{
+			return ret;
+		}
+		lockAudioMutex_internal();
+		if (mVoice[ch] && mVoice[ch]->mFilter[aFilterId])
+		{
+			ret = mVoice[ch]->mFilter[aFilterId]->isParameterHistoryRecording();
+		}
+		unlockAudioMutex_internal();
+
+		return ret;
+	}
+
+	unsigned int Soloud::getFilterParameterHistoryCount(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId)
+	{
+		unsigned int ret = 0;
+		if (aFilterId >= FILTERS_PER_STREAM)
+			return ret;
+
+		if (aVoiceHandle == 0)
+		{
+			lockAudioMutex_internal();
+			if (mFilterInstance[aFilterId])
+			{
+				ret = mFilterInstance[aFilterId]->getParameterHistoryCount(aAttributeId);
+			}
+			unlockAudioMutex_internal();
+			return ret;
+		}
+
+		int ch = getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch == -1)
+		{
+			return ret;
+		}
+		lockAudioMutex_internal();
+		if (mVoice[ch] && mVoice[ch]->mFilter[aFilterId])
+		{
+			ret = mVoice[ch]->mFilter[aFilterId]->getParameterHistoryCount(aAttributeId);
+		}
+		unlockAudioMutex_internal();
+
+		return ret;
+	}
+
+	unsigned int Soloud::getFilterParameterHistory(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, FilterParameterPoint *aPoints, unsigned int aMaxPoints)
+	{
+		unsigned int ret = 0;
+		if (aFilterId >= FILTERS_PER_STREAM)
+			return ret;
+
+		if (aVoiceHandle == 0)
+		{
+			lockAudioMutex_internal();
+			if (mFilterInstance[aFilterId])
+			{
+				ret = mFilterInstance[aFilterId]->getParameterHistory(aAttributeId, aPoints, aMaxPoints);
+			}
+			unlockAudioMutex_internal();
+			return ret;
+		}
+
+		int ch = getVoiceFromHandle_internal(aVoiceHandle);
+		if (ch == -1)
+		{
+			return ret;
+		}
+		lockAudioMutex_internal();
+		if (mVoice[ch] && mVoice[ch]->mFilter[aFilterId])
+		{
+			ret = mVoice[ch]->mFilter[aFilterId]->getParameterHistory(aAttributeId, aPoints, aMaxPoints);
+		}
+		unlockAudioMutex_internal();
+
+		return ret;
+	}
+
+	void Soloud::clearFilterParameterHistory(handle aVoiceHandle)
+	{
+		if (aVoiceHandle == 0)
+		{
+			lockAudioMutex_internal();
+			unsigned int i;
+			for (i = 0; i < FILTERS_PER_STREAM; i++)
+			{
+				if (mFilterInstance[i])
+				{
+					mFilterInstance[i]->clearParameterHistory();
+				}
+			}
+			unlockAudioMutex_internal();
+			return;
+		}
+
+		FOR_ALL_VOICES_PRE
+		{
+			unsigned int i;
+			for (i = 0; i < FILTERS_PER_STREAM; i++)
+			{
+				if (mVoice[ch] && mVoice[ch]->mFilter[i])
+				{
+					mVoice[ch]->mFilter[i]->clearParameterHistory();
+				}
+			}
+		}
+		FOR_ALL_VOICES_POST
+	}
+
+	unsigned int Soloud::getActiveVoiceHandles(handle *aHandles, unsigned int aMaxHandles)
+	{
+		lockAudioMutex_internal();
+		unsigned int count = 0;
+		unsigned int i;
+		for (i = 0; i < mHighestVoice; i++)
+		{
+			if (mVoice[i])
+			{
+				if (aHandles && count < aMaxHandles)
+				{
+					aHandles[count] = getHandleFromVoice_internal(i);
+				}
+				count++;
+			}
+		}
+		unlockAudioMutex_internal();
+		return count;
+	}
+
 }

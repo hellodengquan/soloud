@@ -2195,6 +2195,20 @@ namespace SoLoud
 	
 		mixBus_internal(mOutputScratch.mData, aSamples, aStride, mScratch.mData, 0, (float)mSamplerate, mChannels, mResampler);
 
+		// Record one trajectory point per output buffer for every voice whose
+		// filters actually processed audio this block. Each voice owns its filter
+		// instances, so dry voices sharing a source and bus filters never contain
+		// each other's trajectories. Inaudible tick-only voices run no filters and
+		// therefore get no points.
+		for (i = 0; i < (signed)mActiveVoiceCount; i++)
+		{
+			AudioSourceInstance *voice = mVoice[mActiveVoice[i]];
+			if (voice && !(voice->mFlags & AudioSourceInstance::INAUDIBLE))
+			{
+				recordFilterParameterHistory_internal(voice->mFilter, mStreamTime);
+			}
+		}
+
 		for (i = 0; i < FILTERS_PER_STREAM; i++)
 		{
 			if (mFilterInstance[i])
@@ -2202,6 +2216,9 @@ namespace SoLoud
 				mFilterInstance[i]->filter(mOutputScratch.mData, aSamples, aStride, mChannels, (float)mSamplerate, mStreamTime);
 			}
 		}
+
+		// Global filter trajectory; kept separate from the per-voice ones.
+		recordFilterParameterHistory_internal(mFilterInstance, mStreamTime);
 
 		unlockAudioMutex_internal();
 		

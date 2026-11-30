@@ -162,6 +162,14 @@ typedef void * WaveShaperFilter;
 typedef void * WavStream;
 typedef void * File;
 
+// One recorded point on a filter parameter's automation trajectory.
+// Layout matches SoLoud::FilterParameterPoint (double time + float value).
+typedef struct
+{
+	double mTime;
+	float mValue;
+} SoloudFilterParameterPoint;
+
 /*
  * Soloud
  */
@@ -198,6 +206,12 @@ void Soloud_setFilterParameter(Soloud * aSoloud, unsigned int aVoiceHandle, unsi
 float Soloud_getFilterParameter(Soloud * aSoloud, unsigned int aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId);
 void Soloud_fadeFilterParameter(Soloud * aSoloud, unsigned int aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, float aTo, double aTime);
 void Soloud_oscillateFilterParameter(Soloud * aSoloud, unsigned int aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, float aFrom, float aTo, double aTime);
+void Soloud_setFilterParameterHistoryRecording(Soloud * aSoloud, unsigned int aVoiceHandle, int aEnable);
+int Soloud_getFilterParameterHistoryRecording(Soloud * aSoloud, unsigned int aVoiceHandle, unsigned int aFilterId);
+unsigned int Soloud_getFilterParameterHistoryCount(Soloud * aSoloud, unsigned int aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId);
+unsigned int Soloud_getFilterParameterHistory(Soloud * aSoloud, unsigned int aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, SoloudFilterParameterPoint * aPoints, unsigned int aMaxPoints);
+void Soloud_clearFilterParameterHistory(Soloud * aSoloud, unsigned int aVoiceHandle);
+unsigned int Soloud_getActiveVoiceHandles(Soloud * aSoloud, unsigned int * aHandles, unsigned int aMaxHandles);
 double Soloud_getStreamTime(Soloud * aSoloud, unsigned int aVoiceHandle);
 double Soloud_getStreamPosition(Soloud * aSoloud, unsigned int aVoiceHandle);
 int Soloud_getPause(Soloud * aSoloud, unsigned int aVoiceHandle);

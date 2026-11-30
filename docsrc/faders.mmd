@@ -144,5 +144,50 @@ support changing of live parameters; otherwise this call does nothing.
 Oscillates a parameter on a live instance of a filter. The filter must
 support changing of live parameters; otherwise this call does nothing.
 
-    soloud.setFilterParameter(h,3,FILTER::CUTOFF,500,1000,2); 
+    soloud.setFilterParameter(h,3,FILTER::CUTOFF,500,1000,2);
     // Oscillates the h's 3rd filter's CUTOFF between 500 and 1000
+
+### Soloud.setFilterParameterHistoryRecording()
+
+Enables or disables recording of the automated (faded/oscillated/set)
+parameter trajectories of a filter. Passing voice handle 0 addresses the
+global filters instead.
+
+    soloud.setFilterParameterHistoryRecording(h, true);
+
+Each mixing instance owns its filter instances, so several instances of
+the same audio source each get an independent trajectory, and the dry
+voices' filters do not contain the bus or global filter trajectories
+(and vice versa). One point per output buffer is recorded, timestamped
+with the engine stream time.
+
+### Soloud.getFilterParameterHistoryRecording()
+
+Returns whether the addressed voice/global filter is currently recording.
+
+### Soloud.getFilterParameterHistoryCount()
+
+Returns the number of recorded points for one filter parameter.
+
+### Soloud.getFilterParameterHistory()
+
+Copies the recorded trajectory for one filter parameter into an array
+of FilterParameterPoint (a stream time and a value per point). Pass NULL
+for the array to query the required length. Returns the number of points.
+
+    unsigned int n = soloud.getFilterParameterHistoryCount(h, 3, FILTER::CUTOFF);
+    SoLoud::FilterParameterPoint *pts = new SoLoud::FilterParameterPoint[n];
+    soloud.getFilterParameterHistory(h, 3, FILTER::CUTOFF, pts, n);
+
+### Soloud.clearFilterParameterHistory()
+
+Drops the recorded points for the addressed voice's filters (or the global
+filters when handle 0 is used). Recording, if enabled, stays enabled and
+new points are recorded on the next mix.
+
+### Soloud.getActiveVoiceHandles()
+
+Enumerates the handles of the currently live voices, busses included,
+oldest first. Pass NULL to query the required array length. This lets an
+automation tool discover every mixing instance and read each one's own
+filter parameter trajectory.

@@ -60,28 +60,46 @@ namespace SoLoud
 	{
 	}
 	
+	FilterParameterHistory::FilterParameterHistory()
+	{
+		mPoints = 0;
+		mCount = 0;
+		mCapacity = 0;
+	}
+
+	FilterParameterHistory::~FilterParameterHistory()
+	{
+		delete[] mPoints;
+	}
+
 	FilterInstance::FilterInstance()
 	{
 		mNumParams = 0;
 		mParamChanged = 0;
 		mParam = 0;
 		mParamFader = 0;
+		mParamHistory = 0;
+		mHistoryRecording = 0;
 	}
 
 	result FilterInstance::initParams(int aNumParams)
-	{		
+	{
 		mNumParams = aNumParams;
 		delete[] mParam;
 		delete[] mParamFader;
+		delete[] mParamHistory;
 		mParam = new float[mNumParams];
 		mParamFader = new Fader[mNumParams];
+		mParamHistory = new FilterParameterHistory[mNumParams];
 
-		if (mParam == NULL || mParamFader == NULL)
+		if (mParam == NULL || mParamFader == NULL || mParamHistory == NULL)
 		{
 			delete[] mParam;
 			delete[] mParamFader;
+			delete[] mParamHistory;
 			mParam = NULL;
 			mParamFader = NULL;
+			mParamHistory = NULL;
 			mNumParams = 0;
 			return OUT_OF_MEMORY;
 		}
@@ -114,6 +132,80 @@ namespace SoLoud
 	{
 		delete[] mParam;
 		delete[] mParamFader;
+		delete[] mParamHistory;
+	}
+
+	void FilterInstance::setParameterHistoryRecording(bool aEnable)
+	{
+		mHistoryRecording = aEnable ? 1 : 0;
+	}
+
+	bool FilterInstance::isParameterHistoryRecording() const
+	{
+		return mHistoryRecording != 0;
+	}
+
+	void FilterInstance::recordParameterHistory(double aTime)
+	{
+		if (!mHistoryRecording || mParamHistory == 0)
+			return;
+
+		unsigned int i;
+		for (i = 0; i < mNumParams; i++)
+		{
+			FilterParameterHistory *history = &mParamHistory[i];
+			if (history->mCount == history->mCapacity)
+			{
+				// Grow geometrically; the first allocation covers one mix block's worth.
+				unsigned int newcapacity = history->mCapacity ? history->mCapacity * 2 : 16;
+				FilterParameterPoint *newpoints = new FilterParameterPoint[newcapacity];
+				if (newpoints == NULL)
+					return;
+				unsigned int j;
+				for (j = 0; j < history->mCount; j++)
+					newpoints[j] = history->mPoints[j];
+				delete[] history->mPoints;
+				history->mPoints = newpoints;
+				history->mCapacity = newcapacity;
+			}
+			history->mPoints[history->mCount].mTime = aTime;
+			history->mPoints[history->mCount].mValue = mParam[i];
+			history->mCount++;
+		}
+	}
+
+	unsigned int FilterInstance::getParameterHistoryCount(unsigned int aAttributeId)
+	{
+		if (aAttributeId >= mNumParams || mParamHistory == 0)
+			return 0;
+		return mParamHistory[aAttributeId].mCount;
+	}
+
+	unsigned int FilterInstance::getParameterHistory(unsigned int aAttributeId, FilterParameterPoint *aPoints, unsigned int aMaxPoints)
+	{
+		if (aAttributeId >= mNumParams || mParamHistory == 0)
+			return 0;
+		FilterParameterHistory *history = &mParamHistory[aAttributeId];
+		if (aPoints == NULL)
+			return history->mCount;
+		unsigned int count = history->mCount;
+		if (count > aMaxPoints)
+			count = aMaxPoints;
+		unsigned int i;
+		for (i = 0; i < count; i++)
+			aPoints[i] = history->mPoints[i];
+		return count;
+	}
+
+	void FilterInstance::clearParameterHistory()
+	{
+		if (mParamHistory == 0)
+			return;
+		unsigned int i;
+		for (i = 0; i < mNumParams; i++)
+		{
+			mParamHistory[i].mCount = 0;
+		}
 	}
 
 	void FilterInstance::setFilterParameter(unsigned int aAttributeId, float aValue)

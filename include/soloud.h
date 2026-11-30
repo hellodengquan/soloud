@@ -288,6 +288,22 @@ namespace SoLoud
 		// Oscillate a live filter parameter. Use 0 for the global filters.
 		void oscillateFilterParameter(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, float aFrom, float aTo, time aTime);
 
+		// Enable/disable automated filter parameter trajectory recording for a voice. Use 0 for the global filters.
+		// Each mixing instance (dry voices sharing a source, busses, global filters) keeps an independent trajectory.
+		void setFilterParameterHistoryRecording(handle aVoiceHandle, bool aEnable);
+		// Query whether a voice's filter is recording parameter trajectories. Use 0 for the global filters.
+		bool getFilterParameterHistoryRecording(handle aVoiceHandle, unsigned int aFilterId);
+		// Number of recorded points on a filter parameter's trajectory. Use 0 for the global filters.
+		unsigned int getFilterParameterHistoryCount(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId);
+		// Copy out a filter parameter's recorded trajectory. Pass NULL aPoints to query the required length.
+		// Use 0 for the global filters. Returns the number of points copied (or required).
+		unsigned int getFilterParameterHistory(handle aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, FilterParameterPoint *aPoints, unsigned int aMaxPoints);
+		// Clear the recorded filter parameter trajectories of a voice. Use 0 for the global filters.
+		void clearFilterParameterHistory(handle aVoiceHandle);
+		// Enumerate the handles of currently live voices (busses included), oldest first.
+		// Returns the number of handles copied; pass NULL to query the required length.
+		unsigned int getActiveVoiceHandles(handle *aHandles, unsigned int aMaxHandles);
+
 		// Get current play time, in seconds.
 		time getStreamTime(handle aVoiceHandle);
 		// Get current sample position, in seconds.
@@ -476,6 +492,8 @@ namespace SoLoud
 		handle getHandleFromVoice_internal(unsigned int aVoice) const;
 		// Stop voice (not handle).
 		void stopVoice_internal(unsigned int aVoice);
+		// Record the current parameters of a voice's (or the global) filter instances.
+		void recordFilterParameterHistory_internal(FilterInstance **aFilter, time aStreamTime);
 		// Set voice (not handle) pan.
 		void setVoicePan_internal(unsigned int aVoice, float aPan);
 		// Set voice (not handle) relative play speed.

@@ -29,6 +29,14 @@ freely, subject to the following restrictions:
 
 /* SoLoud C-Api Code Generator (c)2013-2020 Jari Komppa http://iki.fi/sol/ */
 
+// Mirrors SoloudFilterParameterPoint in soloud_c.h; the layout matches
+// the C++ SoLoud::FilterParameterPoint (double time + float value).
+struct SoloudFilterParameterPoint
+{
+	double mTime;
+	float mValue;
+};
+
 #include "../include/soloud.h"
 #include "../include/soloud_ay.h"
 #include "../include/soloud_audiosource.h"
@@ -257,6 +265,43 @@ void Soloud_oscillateFilterParameter(void * aClassPtr, unsigned int aVoiceHandle
 {
 	Soloud * cl = (Soloud *)aClassPtr;
 	cl->oscillateFilterParameter(aVoiceHandle, aFilterId, aAttributeId, aFrom, aTo, aTime);
+}
+
+void Soloud_setFilterParameterHistoryRecording(void * aClassPtr, unsigned int aVoiceHandle, int aEnable)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	cl->setFilterParameterHistoryRecording(aVoiceHandle, aEnable != 0);
+}
+
+int Soloud_getFilterParameterHistoryRecording(void * aClassPtr, unsigned int aVoiceHandle, unsigned int aFilterId)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	return cl->getFilterParameterHistoryRecording(aVoiceHandle, aFilterId) ? 1 : 0;
+}
+
+unsigned int Soloud_getFilterParameterHistoryCount(void * aClassPtr, unsigned int aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	return cl->getFilterParameterHistoryCount(aVoiceHandle, aFilterId, aAttributeId);
+}
+
+unsigned int Soloud_getFilterParameterHistory(void * aClassPtr, unsigned int aVoiceHandle, unsigned int aFilterId, unsigned int aAttributeId, SoloudFilterParameterPoint * aPoints, unsigned int aMaxPoints)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	// The C struct layout matches the C++ FilterParameterPoint layout.
+	return cl->getFilterParameterHistory(aVoiceHandle, aFilterId, aAttributeId,
+		reinterpret_cast<FilterParameterPoint *>(aPoints), aMaxPoints);
+}
+void Soloud_clearFilterParameterHistory(void * aClassPtr, unsigned int aVoiceHandle)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	cl->clearFilterParameterHistory(aVoiceHandle);
+}
+
+unsigned int Soloud_getActiveVoiceHandles(void * aClassPtr, unsigned int * aHandles, unsigned int aMaxHandles)
+{
+	Soloud * cl = (Soloud *)aClassPtr;
+	return cl->getActiveVoiceHandles(reinterpret_cast<handle *>(aHandles), aMaxHandles);
 }
 
 double Soloud_getStreamTime(void * aClassPtr, unsigned int aVoiceHandle)

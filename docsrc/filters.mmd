@@ -175,3 +175,26 @@ with an editor. See "Filter Folio" demo as an example.
 The max/min values are suggestions; filters may function outside
 the suggested ranges, but in some cases (especially with value zero)
 may lead to very bad audio or possibly even crashes.
+
+### Filter parameter trajectories
+
+Each FilterInstance can record the time trajectory of its parameters
+while the engine mixes. Recording is switched per instance, so voices
+mixing the same audio source, busses and the global filters keep
+separate trajectories that never contain each other's values.
+
+- setParameterHistoryRecording()
+- isParameterHistoryRecording()
+- recordParameterHistory()
+- getParameterHistoryCount()
+- getParameterHistory()
+- clearParameterHistory()
+
+The recorded FilterParameterPoint entries hold the engine stream time
+at which the parameter value was used, together with the value. The
+engine records one point per output buffer; a voice that is stopped or
+whose voice slot is reused simply stops producing points, and a new
+instance starts a fresh, empty trajectory. Applications normally use
+the matching Soloud-level functions (see
+Soloud.setFilterParameterHistoryRecording) rather than calling these
+directly.

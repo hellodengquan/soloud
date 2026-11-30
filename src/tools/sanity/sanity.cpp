@@ -41,6 +41,7 @@ distribution.
 #include "soloud.h"
 #include "soloud_bassboostfilter.h"
 #include "soloud_biquadresonantfilter.h"
+#include "soloud_bus.h"
 #include "soloud_dcremovalfilter.h"
 #include "soloud_echofilter.h"
 #include "soloud_flangerfilter.h"
@@ -100,7 +101,7 @@ long getmsec()
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 
-	return (ts->tv_sec * 1000) + (ts->tv_nsec / 1000000)
+	return (ts.tv_sec * 1000) + (ts.tv_nsec / 1000000);
 }
 #endif
 
@@ -1103,6 +1104,214 @@ void testFilters()
 	soloud.deinit();
 }
 
+// Test automated filter parameter trajectory recording
+//
+// Soloud.setFilterParameterHistoryRecording
+// Soloud.getFilterParameterHistoryRecording
+// Soloud.getFilterParameterHistoryCount
+// Soloud.getFilterParameterHistory
+// Soloud.clearFilterParameterHistory
+// Soloud.getActiveVoiceHandles
+void testFilterParameterHistory()
+{
+	float scratch[2048];
+	SoLoud::result res;
+	SoLoud::Soloud soloud;
+	SoLoud::Wav wav;
+	generateTestWave(wav);
+	// Loop so the voices stay live across all of the test's mix calls.
+	wav.setLooping(true);
+	SoLoud::LofiFilter lofi;
+	lofi.setParams(4000, 5);
+	SoLoud::EchoFilter echo;
+	echo.setParams(0.05f, 0.5f, 0.5f);
+	SoLoud::LofiFilter buslofi;
+	buslofi.setParams(2000, 4);
+
+	res = soloud.init(SoLoud::Soloud::CLIP_ROUNDOFF, SoLoud::Soloud::NULLDRIVER);
+	CHECK_RES(res);
+
+	// Recording disabled by default: no history is gathered even while mixing.
+	wav.setFilter(0, &lofi);
+	SoLoud::handle h0 = soloud.play(wav);
+	(void)h0;
+	soloud.mix(scratch, 1024);
+	soloud.stopAll();
+	CHECK(soloud.getFilterParameterHistoryCount(h0, 0, SoLoud::LofiFilter::SAMPLERATE) == 0);
+	wav.setFilter(0, 0);
+
+	// Two mixing instances of the same source (dry voices), each with its own filter.
+	wav.setFilter(0, &lofi);
+	SoLoud::handle h1 = soloud.play(wav);
+	SoLoud::handle h2 = soloud.play(wav);
+	CHECK(soloud.isValidVoiceHandle(h1));
+	CHECK(soloud.isValidVoiceHandle(h2));
+	CHECK(h1 != h2);
+
+	// Enumeration reports exactly the two live voices (and returns the same count for a NULL query).
+	SoLoud::handle handles[16];
+	unsigned int livecount = soloud.getActiveVoiceHandles(0, 16);
+	CHECK(livecount == 2);
+	CHECK(soloud.getActiveVoiceHandles(handles, 16) == 2);
+	CHECK((handles[0] == h1 && handles[1] == h2) || (handles[0] == h2 && handles[1] == h1));
+
+	soloud.setFilterParameterHistoryRecording(h1, true);
+	soloud.setFilterParameterHistoryRecording(h2, true);
+	CHECK(soloud.getFilterParameterHistoryRecording(h1, 0));
+	CHECK(soloud.getFilterParameterHistoryRecording(h2, 0));
+
+	// Different automation on the two instances: constant set vs. a fader.
+	soloud.setFilterParameter(h1, 0, SoLoud::LofiFilter::SAMPLERATE, 3000.0f);
+	soloud.fadeFilterParameter(h2, 0, SoLoud::LofiFilter::SAMPLERATE, 1000.0f, 1.0f);
+
+	int m;
+	for (m = 0; m < 3; m++)
+		soloud.mix(scratch, 1024);
+
+	// Both instances have independent, non-empty trajectories.
+	unsigned int c1 = soloud.getFilterParameterHistoryCount(h1, 0, SoLoud::LofiFilter::SAMPLERATE);
+	unsigned int c2 = soloud.getFilterParameterHistoryCount(h2, 0, SoLoud::LofiFilter::SAMPLERATE);
+	CHECK(c1 == 3);
+	CHECK(c2 == 3);
+	// NULL query reports the same required length.
+	CHECK(soloud.getFilterParameterHistory(h1, 0, SoLoud::LofiFilter::SAMPLERATE, 0, 0) == c1);
+
+	SoLoud::FilterParameterPoint *p1 = new SoLoud::FilterParameterPoint[64];
+	SoLoud::FilterParameterPoint *p2 = new SoLoud::FilterParameterPoint[64];
+	unsigned int n1 = soloud.getFilterParameterHistory(h1, 0, SoLoud::LofiFilter::SAMPLERATE, p1, 64);
+	unsigned int n2 = soloud.getFilterParameterHistory(h2, 0, SoLoud::LofiFilter::SAMPLERATE, p2, 64);
+	CHECK(n1 == c1);
+	CHECK(n2 == c2);
+
+	// Timestamps are stream times, strictly increasing.
+	for (int k = 1; k < (int)n1; k++)
+	{
+		CHECK(p1[k].mTime > p1[k - 1].mTime);
+	}
+	for (int k = 1; k < (int)n2; k++)
+	{
+		CHECK(p2[k].mTime > p2[k - 1].mTime);
+	}
+
+	// Instance 1 held a constant value; its trajectory is flat.
+	for (int k = 0; k < (int)n1; k++)
+	{
+		CHECK(fabs(p1[k].mValue - 3000.0f) < 0.001f);
+	}
+
+	// Instance 2 faded, so the trajectory actually moves and differs from instance 1.
+	int moved = 0;
+	for (int k = 1; k < (int)n2; k++)
+	{
+		if (fabs(p2[k].mValue - p2[k - 1].mValue) > 0.0001f)
+			moved = 1;
+	}
+	CHECK(moved);
+	CHECK(fabs(p2[0].mValue - p1[0].mValue) > 0.001f);
+
+	// Clearing drops the points but keeps recording enabled.
+	soloud.clearFilterParameterHistory(h1);
+	CHECK(soloud.getFilterParameterHistoryCount(h1, 0, SoLoud::LofiFilter::SAMPLERATE) == 0);
+	CHECK(soloud.getFilterParameterHistoryRecording(h1, 0));
+	soloud.mix(scratch, 1024);
+	CHECK(soloud.getFilterParameterHistoryCount(h1, 0, SoLoud::LofiFilter::SAMPLERATE) > 0);
+
+	// Voice reuse: stopping a voice ends its trajectory; a new voice on the same slot
+	// starts a fresh trajectory instead of extending the old one.
+	soloud.stop(h1);
+	CHECK(!soloud.isValidVoiceHandle(h1));
+	CHECK(soloud.getFilterParameterHistoryCount(h1, 0, SoLoud::LofiFilter::SAMPLERATE) == 0);
+	SoLoud::handle h3 = soloud.play(wav);
+	CHECK(soloud.isValidVoiceHandle(h3));
+	CHECK(soloud.getFilterParameterHistoryCount(h3, 0, SoLoud::LofiFilter::SAMPLERATE) == 0);
+	// A fresh instance does not inherit the recording flag either.
+	CHECK(!soloud.getFilterParameterHistoryRecording(h3, 0));
+	soloud.setFilterParameterHistoryRecording(h3, true);
+	soloud.setFilterParameter(h3, 0, SoLoud::LofiFilter::SAMPLERATE, 500.0f);
+	soloud.mix(scratch, 1024);
+	unsigned int c3 = soloud.getFilterParameterHistoryCount(h3, 0, SoLoud::LofiFilter::SAMPLERATE);
+	CHECK(c3 > 0);
+	SoLoud::FilterParameterPoint *p3 = new SoLoud::FilterParameterPoint[64];
+	CHECK(soloud.getFilterParameterHistory(h3, 0, SoLoud::LofiFilter::SAMPLERATE, p3, 64) == c3);
+	for (int k3 = 0; k3 < (int)c3; k3++)
+	{
+		CHECK(fabs(p3[k3].mValue - 500.0f) < 0.001f);
+	}
+
+	// Dry voices and the bus filter do not contain each other's trajectories.
+	SoLoud::Bus bus;
+	SoLoud::handle bush = soloud.play(bus);
+	CHECK(soloud.isValidVoiceHandle(bush));
+	bus.setFilter(0, &buslofi);
+	SoLoud::handle bh = bus.play(wav);
+	CHECK(soloud.isValidVoiceHandle(bh));
+	soloud.setFilterParameterHistoryRecording(bh, true);
+	soloud.setFilterParameterHistoryRecording(bush, true);
+	soloud.setFilterParameter(bh, 0, SoLoud::LofiFilter::SAMPLERATE, 2500.0f);
+	soloud.setFilterParameter(bush, 0, SoLoud::LofiFilter::SAMPLERATE, 1500.0f);
+	soloud.mix(scratch, 1024);
+	// The dry voice on the bus only sees its own filter value.
+	unsigned int cb = soloud.getFilterParameterHistoryCount(bh, 0, SoLoud::LofiFilter::SAMPLERATE);
+	CHECK(cb > 0);
+	SoLoud::FilterParameterPoint *pb = new SoLoud::FilterParameterPoint[64];
+	CHECK(soloud.getFilterParameterHistory(bh, 0, SoLoud::LofiFilter::SAMPLERATE, pb, 64) == cb);
+	for (int kb = 0; kb < (int)cb; kb++)
+	{
+		CHECK(fabs(pb[kb].mValue - 2500.0f) < 0.001f);
+	}
+	// The bus keeps its own, distinct trajectory.
+	unsigned int cbus = soloud.getFilterParameterHistoryCount(bush, 0, SoLoud::LofiFilter::SAMPLERATE);
+	CHECK(cbus > 0);
+	SoLoud::FilterParameterPoint *pbus = new SoLoud::FilterParameterPoint[64];
+	CHECK(soloud.getFilterParameterHistory(bush, 0, SoLoud::LofiFilter::SAMPLERATE, pbus, 64) == cbus);
+	for (int kb2 = 0; kb2 < (int)cbus; kb2++)
+	{
+		CHECK(fabs(pbus[kb2].mValue - 1500.0f) < 0.001f);
+	}
+
+	// Global filter trajectory is independent of every voice's.
+	soloud.setGlobalFilter(0, &echo);
+	soloud.setFilterParameterHistoryRecording(0, true);
+	CHECK(soloud.getFilterParameterHistoryRecording(0, 0));
+	soloud.fadeFilterParameter(0, 0, SoLoud::EchoFilter::DECAY, 0.9f, 1.0f);
+	for (m = 0; m < 3; m++)
+		soloud.mix(scratch, 1024);
+	unsigned int gc = soloud.getFilterParameterHistoryCount(0, 0, SoLoud::EchoFilter::DECAY);
+	CHECK(gc == 3);
+	// A lofi voice has no DECAY-named parameter; an out-of-range attribute reports no history.
+	CHECK(soloud.getFilterParameterHistoryCount(h2, 0, 99) == 0);
+	SoLoud::FilterParameterPoint *gp = new SoLoud::FilterParameterPoint[64];
+	CHECK(soloud.getFilterParameterHistory(0, 0, SoLoud::EchoFilter::DECAY, gp, 64) == gc);
+	int gmoved = 0;
+	for (int kg = 1; kg < (int)gc; kg++)
+	{
+		if (fabs(gp[kg].mValue - gp[kg - 1].mValue) > 0.0001f)
+			gmoved = 1;
+	}
+	CHECK(gmoved);
+	// Clearing the global history leaves voice histories untouched.
+	unsigned int h2before = soloud.getFilterParameterHistoryCount(h2, 0, SoLoud::LofiFilter::SAMPLERATE);
+	soloud.clearFilterParameterHistory(0);
+	CHECK(soloud.getFilterParameterHistoryCount(0, 0, SoLoud::EchoFilter::DECAY) == 0);
+	CHECK(soloud.getFilterParameterHistoryCount(h2, 0, SoLoud::LofiFilter::SAMPLERATE) == h2before);
+
+	// Replacing a global filter starts its history over.
+	soloud.setGlobalFilter(0, &echo);
+	CHECK(soloud.getFilterParameterHistoryCount(0, 0, SoLoud::EchoFilter::DECAY) == 0);
+	CHECK(!soloud.getFilterParameterHistoryRecording(0, 0));
+	soloud.setGlobalFilter(0, 0);
+
+	delete[] p1;
+	delete[] p2;
+	delete[] p3;
+	delete[] pb;
+	delete[] pbus;
+	delete[] gp;
+
+	soloud.stopAll();
+	soloud.deinit();
+}
+
 // Test various core functionality
 // 
 // Soloud.setGlobalVolume
@@ -1555,6 +1764,7 @@ int main(int parc, char ** pars)
 	testPlay();
 	test3d();
 	testFilters();
+	testFilterParameterHistory();
 	testCore();
 	testSpeech();
 	testSpeedThings();
